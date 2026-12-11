@@ -92,7 +92,7 @@
       if(catalog.schema!==1||!Array.isArray(catalog.releases))throw Error('Invalid catalog');
       for(const release of catalog.releases){
         const path=device==='pico'?`releases/${release.version}/manifest.json`:`metalio/releases/${release.version}/manifest.json`;
-        const customPico=device==='pico'&&/^(?:\d+\.\d+\.\d+-rc\d+-)?qdsx-v\d+\.\d+\.\d+$/.test(release.version);
+        const customPico=device==='pico'&&/^\d+\.\d+\.\d+-rc\d+-qdsx-v\d+\.\d+\.\d+$/.test(release.version);
         if(device==='pico'&&!customPico)continue;
         if((!customPico&&!/^\d+\.\d+\.\d+(?:-rc\d+)?$/.test(release.version))||release.manifest!==path||release.bin!==`${model.prefix}-${release.version}.bin`||releases.has(release.manifest))throw Error('Invalid release');
         releases.set(release.manifest,release);

@@ -10,7 +10,7 @@
   const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
   function validate(manifest,device='pico'){
     const model=profiles[device];
-    const customPico=device==='pico'&&/^(?:\d+\.\d+\.\d+-rc\d+-)?qdsx-v\d+\.\d+\.\d+$/.test(manifest.version);
+    const customPico=device==='pico'&&/^\d+\.\d+\.\d+-rc\d+-qdsx-v\d+\.\d+\.\d+$/.test(manifest.version);
     if(!model||(!customPico&&!/^\d+\.\d+\.\d+(?:-rc\d+)?$/.test(manifest.version))||manifest.new_install_prompt_erase!==true||manifest.builds?.length!==1||manifest.builds[0].chipFamily!==model.family||manifest.builds[0].parts?.length!==4)throw Error('刷机清单与所选设备不符，已停止安装。');
     const seen=new Set();
     for(const part of manifest.builds[0].parts){const index=model.offsets.indexOf(part.offset);if(index<0||seen.has(index))throw Error('刷机地址不属于所选设备。');seen.add(index);}

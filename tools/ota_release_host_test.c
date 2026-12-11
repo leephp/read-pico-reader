@@ -14,14 +14,10 @@ int main(void) {
  assert(pico_version_compare("0.3.3-rc109-qdsx-v0.1.14","0.3.3-rc109-qdsx-v0.1.13")>0);
  assert(pico_version_compare("0.3.3-rc109-qdsx-v0.1.9","0.3.3-rc109-qdsx-v0.1.14")<0);
  assert(pico_version_compare("0.3.3-rc109-qdsx-v0.1.14","0.3.3-rc109")>0);
+ assert(pico_version_compare("0.3.3-rc109-qdsx-v0.1.19","0.3.3-rc109-qdsx-v0.1.18")>0);
  assert(pico_version_compare("0.4.0-rc1","0.3.3")>0);
- assert(pico_version_compare("qdsx-v0.1.19","0.3.3-rc109")>0);
- assert(pico_version_compare("qdsx-v0.1.19","0.3.3-rc109-qdsx-v0.1.18")>0);
- assert(pico_version_compare("qdsx-v0.1.20","qdsx-v0.1.19")>0);
- assert(pico_version_compare("qdsx-v0.2.0","qdsx-v0.1.19")>0);
- assert(pico_version_compare("qdsx-v0.1.19","qdsx-v0.1.19")==0);
- const char *qdsx_valid = "{\"schema\":1,\"version\":\"qdsx-v0.1.19\",\"project\":\"" PICO_OTA_PROJECT "\",\"board\":\"" PICO_OTA_BOARD "\",\"layout\":\"" PICO_OTA_LAYOUT "\",\"minimum_base_version\":\"0.3.3-rc109\",\"url\":\"https://read-pico-reader.mostion.com/reader/Read_Pico-qdsx-v0.1.19.bin\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"notes\":\"Standalone qdsx release\",\"size\":4096}";
- assert(pico_release_parse(qdsx_valid,strlen(qdsx_valid),&release)==ESP_OK && !strcmp(release.version,"qdsx-v0.1.19"));
+ const char *qdsx_invalid = "{\"schema\":1,\"version\":\"qdsx-v0.1.19\",\"project\":\"" PICO_OTA_PROJECT "\",\"board\":\"" PICO_OTA_BOARD "\",\"layout\":\"" PICO_OTA_LAYOUT "\",\"minimum_base_version\":\"0.3.3-rc109\",\"url\":\"https://read-pico-reader.mostion.com/reader/Read_Pico-qdsx-v0.1.19.bin\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"notes\":\"Standalone qdsx rejected\",\"size\":4096}";
+ assert(pico_release_parse(qdsx_invalid,strlen(qdsx_invalid),&release)!=ESP_OK);
  assert(pico_release_url_valid("https://kiikoread.com/Pico-update-0.3.3-rc90.bin"));
  assert(!pico_release_url_valid("https://kiikoread.com.evil/a.bin"));
  assert(!pico_release_url_valid("https://kiikoread.com@evil/a.bin"));

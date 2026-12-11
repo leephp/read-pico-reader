@@ -18,7 +18,6 @@
 #define PICO_OTA_BOARD "RDP-G01-W"
 #define PICO_OTA_CAPABILITY "PICO_HTTPS_OTA_V1"
 #define PICO_OTA_FEED_URL "https://read-pico-reader.mostion.com/reader/update.json"
-#define PICO_OTA_FEED_FALLBACK_URL "https://kiikoread.com/update.json"
 
 typedef enum { PICO_UPDATE_IDLE, PICO_UPDATE_CHECKING, PICO_UPDATE_AVAILABLE,
                PICO_UPDATE_LATEST, PICO_UPDATE_DOWNLOADING, PICO_UPDATE_READY,

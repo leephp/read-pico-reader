@@ -121,10 +121,13 @@ int main(void){
  bool early=pico_online_display_begin();assert(early&&lock_depth==1);pico_online_display_end(early);
 #else
  assert(!strcmp(PICO_OTA_FEED_URL,"https://read-pico-reader.mostion.com/reader/update.json"));
- assert(!strcmp(PICO_OTA_FEED_FALLBACK_URL,"https://kiikoread.com/update.json"));
 #endif
  _Static_assert(sizeof(esp_image_header_t)==24&&sizeof(esp_app_desc_t)==256,"real header sizes");
+#if KIIKO_BOARD_METALIO47
  fixture();primary_down=true;wifi_ps=WIFI_PS_MIN_MODEM;assert(pico_online_check()==ESP_OK);run();assert(s_status->state==PICO_UPDATE_AVAILABLE&&primary_feeds==2&&fallback_feeds==1);primary_down=false;
+#else
+ fixture();primary_down=true;wifi_ps=WIFI_PS_MIN_MODEM;assert(pico_online_check()==ESP_OK);run();assert(s_status->state==PICO_UPDATE_FAILED&&primary_feeds==2&&fallback_feeds==0);primary_down=false;
+#endif
 #if KIIKO_BOARD_METALIO47
  fixture();primary_app_down=true;check_download();assert(s_status->state==PICO_UPDATE_READY&&primary_apps&&fallback_apps&&!boot_calls);primary_app_down=false;
 #endif
