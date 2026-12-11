@@ -93,9 +93,13 @@ static file_search_t *s_book_count_search;
 #endif
 static int s_book_count_total;
 static bool s_book_count_dirty,s_book_count_incomplete;
+static uint32_t s_counts_sd_gen, s_files_mutation_gen, s_counts_mutation_gen;
+static bool s_counts_valid, s_sd_probing;
 static bool s_scan_pending;
 static int s_pager_pressed=UI_PAGER_NONE;
 static bool s_pager_paint_pending;
+static EpdRect s_partial_area;
+static bool s_partial_paint_pending;
 static int64_t s_space_poll_ms;
 static char s_message[96];
 static bool s_shelf_picker;
@@ -164,8 +168,12 @@ static void scan_folder(int folder);
 static void rescan_current(void);
 static void file_search_start(void);
 static void file_search_stop(void);
+static void files_stop_search(void);
+static void files_cancel_background(void);
 static void file_book_count_invalidate(void);
 static app_redraw_t file_search_apply(void);
+static app_redraw_t files_partial_refresh(app_ctx_t *ctx, EpdRect area);
+static EpdRect files_category_union_rect(void);
 static void fit_name(char *name,int px,int max_width);
 static void file_card_border(uint8_t *fb,EpdRect rect,int radius);
 static void file_rule(uint8_t *fb,int y,int x0,int x1);
@@ -334,6 +342,9 @@ static esp_err_t copy_selected_item(char out_name[128]) {
     esp_err_t err = file_tree_copy(s_selected.path, destination, s_sd.free_bytes);
     if (err != ESP_OK) return err;
     copy_utf8(out_name, 128, candidate);
+#ifdef ESP_PLATFORM
+    ++s_files_mutation_gen;
+#endif
     book_store_notify_changed();
     return ESP_OK;
 }
@@ -474,6 +485,9 @@ static app_redraw_t move_selected(void) {
     }
     sync_moved_settings(s_selected.path, destination);
     notify_moved_tree(s_selected.path, destination, 0);
+#ifdef ESP_PLATFORM
+    ++s_files_mutation_gen;
+#endif
     book_store_notify_changed();
     leave_move(true);
     snprintf(s_message, sizeof(s_message), "移动完成");
@@ -698,21 +712,371 @@ static app_redraw_t directory_tick(void) {
 }
 #endif
 
+#ifdef ESP_PLATFORM
+// 后台子目录搜索与单次长耗时文件操作（复制/删除/格式化）：持 SD 租约并在独立任务中运行，随时可取消，不阻塞前台 UI。
+// Background directory search and long file ops (copy/delete/format): hold an SD lease off the UI loop and cancel promptly.
+static atomic_bool s_bg_search_running, s_bg_search_cancel, s_bg_search_done;
+static bool s_bg_search_started, s_bg_search_requested;
+static char s_bg_search_root[sizeof(s_dir)], s_bg_search_query[sizeof(s_file_query)];
+static _Atomic(file_item_t *) s_bg_search_buf;
+static atomic_uint s_bg_search_ready, s_bg_search_matched, s_bg_search_errors;
+static unsigned s_bg_search_copied;
+
+typedef struct {
+    file_item_t *items;
+    unsigned count;
+} bg_search_sink_t;
+
+static void bg_search_visit(const char *path, const struct stat *info, void *ctx) {
+    bg_search_sink_t *sink = ctx;
+    if (!sink || !sink->items || sink->count >= FILE_MAX) return;
+    file_item_t *item = &sink->items[sink->count];
+    memset(item, 0, sizeof(*item));
+    size_t n = strlen(path);
+    if (n >= sizeof(item->path)) n = sizeof(item->path) - 1;
+    memcpy(item->path, path, n);
+    item->path[n] = 0;
+    item->size = info->st_size;
+    item->modified = (int64_t)info->st_mtime;
+    item->is_dir = S_ISDIR(info->st_mode);
+    ++sink->count;
+    atomic_store(&s_bg_search_ready, sink->count);
+}
+
+static void bg_search_reap(void) {
+    if (!atomic_load(&s_bg_search_running) && !s_bg_search_started) {
+        free(atomic_exchange(&s_bg_search_buf, NULL));
+    }
+}
+
+static void bg_search_cancel(void) {
+    atomic_store(&s_bg_search_cancel, true);
+    s_bg_search_started = s_bg_search_requested = false;
+    s_bg_search_copied = 0;
+    bg_search_reap();
+}
+
+static void bg_search_task(void *arg) {
+    file_item_t *items = arg;
+    bg_search_sink_t sink = { .items = items, .count = 0 };
+    file_search_t *search = NULL;
+    bool lease = !atomic_load(&s_bg_search_cancel) && read_pico_sd_begin_listing();
+    if (lease) {
+        search = file_search_begin(s_bg_search_root, s_bg_search_query, bg_search_visit, &sink);
+        if (!search) atomic_store(&s_bg_search_errors, 1u);
+    } else if (!atomic_load(&s_bg_search_cancel)) {
+        atomic_store(&s_bg_search_errors, 1u);
+    }
+    while (search && !file_search_stats(search).done &&
+           !atomic_load(&s_bg_search_cancel) && read_pico_sd_io_ready()) {
+        file_search_step(search, 8);
+        file_search_stats_t st = file_search_stats(search);
+        atomic_store(&s_bg_search_matched, st.matched);
+        atomic_store(&s_bg_search_errors, st.errors);
+        vTaskDelay(1);
+    }
+    if (search) {
+        file_search_stats_t st = file_search_stats(search);
+        atomic_store(&s_bg_search_matched, st.matched);
+        atomic_store(&s_bg_search_errors, st.errors + (!st.done && !atomic_load(&s_bg_search_cancel) ? 1u : 0u));
+        file_search_close(search);
+    }
+    if (lease) read_pico_sd_end_listing();
+    atomic_store(&s_bg_search_done, true);
+    if (atomic_load(&s_bg_search_cancel)) free(atomic_exchange(&s_bg_search_buf, NULL));
+    atomic_store(&s_bg_search_running, false);
+    vTaskDelete(NULL);
+}
+
+typedef enum { FILE_OP_NONE, FILE_OP_COPY, FILE_OP_DELETE, FILE_OP_FORMAT } file_op_kind_t;
+#define FILE_OP_DELETED_CAP 128u
+static atomic_bool s_op_running, s_op_cancel;
+static bool s_op_started;
+static struct {
+    file_op_kind_t kind;
+    char src[288], dst[288], name[128];
+    bool is_dir, space_valid;
+    uint64_t free_bytes;
+    esp_err_t result;
+    char (*deleted_paths)[288];
+    unsigned deleted_count;
+} s_op;
+
+static bool file_op_cancelled(void *ctx) {
+    (void)ctx;
+    return atomic_load(&s_op_cancel) || !read_pico_sd_io_ready();
+}
+
+static void file_op_record_deleted(const char *path, bool directory, void *ctx) {
+    (void)ctx;
+    if (directory || !s_op.deleted_paths || s_op.deleted_count >= FILE_OP_DELETED_CAP) return;
+    if (!is_book_path(path)) return;
+    size_t n = strlen(path);
+    if (n >= sizeof(s_op.deleted_paths[0])) return;
+    memcpy(s_op.deleted_paths[s_op.deleted_count], path, n + 1);
+    ++s_op.deleted_count;
+}
+
+static void file_op_task(void *arg) {
+    (void)arg;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (s_op.kind == FILE_OP_FORMAT) {
+        // 等待取消中的空间统计或目录读租约尽快退出（最多 300ms）。
+        // Give cancelled space/listing workers a brief window to release the card before formatting.
+        for (unsigned i = 0; i < 30; ++i) {
+            err = read_pico_sd_format();
+            if (err != ESP_ERR_NOT_FINISHED) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    } else if (!atomic_load(&s_op_cancel) && read_pico_sd_begin_listing()) {
+        if (s_op.kind == FILE_OP_COPY) {
+            uint64_t avail = s_op.free_bytes;
+            if (!s_op.space_valid) {
+                if (read_pico_sd_refresh_space() == ESP_OK) {
+                    read_pico_sd_info_t sd = {0};
+                    if (read_pico_sd_get_info(&sd) == ESP_OK && sd.space_valid) avail = sd.free_bytes;
+                }
+            }
+            err = file_tree_copy_cancellable(s_op.src, s_op.dst, avail, file_op_cancelled, NULL);
+        } else if (s_op.kind == FILE_OP_DELETE) {
+            err = file_tree_delete_cancellable(s_op.src, file_op_record_deleted, NULL, file_op_cancelled, NULL);
+        }
+        read_pico_sd_end_listing();
+    }
+    s_op.result = err;
+    atomic_store(&s_op_running, false);
+    vTaskDelete(NULL);
+}
+
+static bool file_op_start_copy(void) {
+    if (atomic_load(&s_op_running) || s_op_started) {
+        snprintf(s_message, sizeof(s_message), "有文件操作正在进行");
+        return false;
+    }
+    const char *name = file_item_name(&s_selected);
+    const char *dot = s_selected.is_dir ? NULL : strrchr(name, '.');
+    size_t stem_len = dot && dot != name ? (size_t)(dot - name) : strlen(name);
+    char stem[288], candidate[288], destination[288];
+    memcpy(stem, name, stem_len); stem[stem_len] = 0;
+    const char *ext = dot && dot != name ? dot : "";
+    for (int number = 1; number < 100; ++number) {
+        int used = number == 1 ? snprintf(candidate, sizeof(candidate), "%s 副本%s", stem, ext) :
+            snprintf(candidate, sizeof(candidate), "%s 副本 %d%s", stem, number, ext);
+        if (used < 0 || used >= (int)sizeof(candidate)) { snprintf(s_message, sizeof(s_message), "复制失败，文件名过长"); return false; }
+        if (!sibling_path(candidate, destination)) { snprintf(s_message, sizeof(s_message), "复制失败，路径无效"); return false; }
+        struct stat exists;
+        if (stat(destination, &exists) != 0) {
+            if (errno == ENOENT) break;
+            snprintf(s_message, sizeof(s_message), "复制失败，请检查 TF 卡"); return false;
+        }
+        if (number == 99) { snprintf(s_message, sizeof(s_message), "副本数量已达上限"); return false; }
+    }
+    read_pico_sd_get_info(&s_sd);
+    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡不可用"); return false; }
+    files_cancel_background();
+    memset(&s_op, 0, sizeof(s_op));
+    s_op.kind = FILE_OP_COPY;
+    copy_utf8(s_op.src, sizeof(s_op.src), s_selected.path);
+    copy_utf8(s_op.dst, sizeof(s_op.dst), destination);
+    copy_utf8(s_op.name, sizeof(s_op.name), candidate);
+    s_op.space_valid = s_sd.space_valid;
+    s_op.free_bytes = s_sd.space_valid ? s_sd.free_bytes : s_sd.capacity_bytes;
+    atomic_store(&s_op_cancel, false);
+    atomic_store(&s_op_running, true);
+    if (xTaskCreate(file_op_task, "file_op", 4096, NULL, 1, NULL) != pdPASS) {
+        atomic_store(&s_op_running, false);
+        s_op.kind = FILE_OP_NONE;
+        snprintf(s_message, sizeof(s_message), "内存不足，复制失败");
+        return false;
+    }
+    s_op_started = true;
+    snprintf(s_message, sizeof(s_message), "正在复制…（点取消可中止）");
+    return true;
+}
+
+static bool file_op_start_delete(void) {
+    if (atomic_load(&s_op_running) || s_op_started) {
+        snprintf(s_message, sizeof(s_message), "有文件操作正在进行");
+        return false;
+    }
+    read_pico_sd_get_info(&s_sd);
+    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡不可用"); return false; }
+    if (!book_cover_jobs_quiesce(500) || !ui_avatar_quiesce(500)) {
+        snprintf(s_message, sizeof(s_message), "资源正在使用，请稍后重试");
+        return false;
+    }
+    files_cancel_background();
+    memset(&s_op, 0, sizeof(s_op));
+    s_op.kind = FILE_OP_DELETE;
+    s_op.is_dir = s_selected.is_dir;
+    copy_utf8(s_op.src, sizeof(s_op.src), s_selected.path);
+    s_op.deleted_paths = heap_caps_calloc(FILE_OP_DELETED_CAP, sizeof(s_op.deleted_paths[0]), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    atomic_store(&s_op_cancel, false);
+    atomic_store(&s_op_running, true);
+    if (xTaskCreate(file_op_task, "file_op", 4096, NULL, 1, NULL) != pdPASS) {
+        atomic_store(&s_op_running, false);
+        free(s_op.deleted_paths);
+        s_op.deleted_paths = NULL;
+        s_op.kind = FILE_OP_NONE;
+        snprintf(s_message, sizeof(s_message), "内存不足，删除失败");
+        return false;
+    }
+    s_op_started = true;
+    s_delete_confirm = false;
+    snprintf(s_message, sizeof(s_message), "正在删除…");
+    return true;
+}
+
+static void file_op_start_format(void) {
+    if (atomic_load(&s_op_running) || s_op_started) {
+        snprintf(s_sd_notice, sizeof(s_sd_notice), "存储卡忙，请稍后重试");
+        return;
+    }
+    if (!book_cover_jobs_quiesce(0) || !ui_avatar_quiesce(0)) {
+        snprintf(s_sd_notice, sizeof(s_sd_notice), "存储卡忙，请稍后重试");
+        return;
+    }
+    files_cancel_background();
+    memset(&s_op, 0, sizeof(s_op));
+    s_op.kind = FILE_OP_FORMAT;
+    atomic_store(&s_op_cancel, false);
+    atomic_store(&s_op_running, true);
+    if (xTaskCreate(file_op_task, "file_op", 4096, NULL, 2, NULL) != pdPASS) {
+        atomic_store(&s_op_running, false);
+        s_op.kind = FILE_OP_NONE;
+        snprintf(s_sd_notice, sizeof(s_sd_notice), "内存不足，无法格式化");
+        return;
+    }
+    s_op_started = true;
+    snprintf(s_sd_notice, sizeof(s_sd_notice), "正在格式化…");
+}
+
+static void file_deleted_cleanup_settings_tree(const char *deleted_root) {
+    if (file_tree_same_or_below(app_settings_system_font_path(), deleted_root)) {
+        app_settings_set_system_font_path("");
+        app_font_activate_system();
+    }
+    if (file_tree_same_or_below(app_settings_font_path(), deleted_root)) app_settings_set_font_path("");
+    if (file_tree_same_or_below(app_settings_book_background_path(), deleted_root))
+        (void)app_settings_set_book_background_path("");
+    if (file_tree_same_or_below(app_settings_wallpaper_path(), deleted_root)) {
+        app_settings_set_wallpaper_path("");
+        app_settings_set_lock_style(0);
+    }
+}
+
+static app_redraw_t file_op_tick(app_ctx_t *ctx) {
+    if (!s_op_started || atomic_load(&s_op_running)) return APP_REDRAW_NONE;
+    s_op_started = false;
+    file_op_kind_t kind = s_op.kind;
+    esp_err_t err = s_op.result;
+    s_op.kind = FILE_OP_NONE;
+    if (kind == FILE_OP_COPY) {
+        if (err == ESP_OK) {
+            ++s_files_mutation_gen;
+            s_counts_valid = false;
+            book_store_notify_changed();
+            snprintf(s_message, sizeof(s_message), "已复制：%.74s", s_op.name);
+        } else if (err == ESP_ERR_NOT_FINISHED && atomic_load(&s_op_cancel)) {
+            snprintf(s_message, sizeof(s_message), "已取消复制");
+        } else {
+            snprintf(s_message, sizeof(s_message), err == ESP_ERR_NO_MEM ? "内存不足，复制失败" : "复制失败，请检查空间");
+        }
+        return APP_REDRAW_PAGE;
+    }
+    if (kind == FILE_OP_DELETE) {
+        for (unsigned i = 0; i < s_op.deleted_count; ++i) {
+            file_deleted(s_op.deleted_paths[i], false, NULL);
+        }
+        free(s_op.deleted_paths);
+        s_op.deleted_paths = NULL;
+        s_op.deleted_count = 0;
+        if (!s_op.is_dir) file_deleted(s_op.src, false, NULL);
+        else file_deleted_cleanup_settings_tree(s_op.src);
+        repair_deleted_directories();
+        ++s_files_mutation_gen;
+        s_counts_valid = false;
+        book_store_notify_changed();
+        if (s_view == FILE_VIEW_ACTIONS) s_view = FILE_VIEW_LIST;
+        s_delete_confirm = false;
+        rescan_current();
+        if (err == ESP_OK) snprintf(s_message, sizeof(s_message), s_op.is_dir ? "文件夹已删除" : "文件已删除");
+        else snprintf(s_message, sizeof(s_message), "删除未完成，请检查 TF 卡");
+        return APP_REDRAW_PAGE;
+    }
+    if (kind == FILE_OP_FORMAT) {
+        read_pico_sd_get_info(&s_sd);
+        if (err == ESP_OK) {
+            s_sd_notice[0] = 0;
+            ++s_files_mutation_gen;
+            s_counts_valid = false;
+            s_scan_pending = true;
+        } else if (err == ESP_ERR_NOT_FINISHED) {
+            snprintf(s_sd_notice, sizeof(s_sd_notice), "存储卡忙，请稍后重试");
+        } else {
+            snprintf(s_sd_notice, sizeof(s_sd_notice), "格式化失败：%s", esp_err_to_name(err));
+        }
+        if (s_folder < 0 && s_view == FILE_VIEW_LIST) return files_partial_refresh(ctx, storage_card_rect());
+        return APP_REDRAW_PAGE;
+    }
+    return APP_REDRAW_NONE;
+}
+#endif
+
+static void files_cancel_background(void) {
+#ifdef ESP_PLATFORM
+    cancel_directory();
+    bg_search_cancel();
+    atomic_store(&s_book_count_cancel, true);
+    s_book_count_started = false;
+    read_pico_sd_cancel_space_refresh();
+#endif
+}
+
+static void files_stop_search(void) {
+#ifdef ESP_PLATFORM
+    bg_search_cancel();
+#endif
+    file_search_stop();
+}
+
 static void scan_folder(int folder) {
     if(s_file_query[0]&&s_view!=FILE_VIEW_MOVE){file_search_start();return;}
+#ifdef ESP_PLATFORM
+    // 前台进目录优先：立刻取消后台计数与空间扫描，但不丢弃已算好的首页计数缓存。
+    // Prioritize foreground folder entry: cancel background counts/space immediately while keeping valid cached hub counts.
+    cancel_directory();
+    bg_search_cancel();
+    atomic_store(&s_book_count_cancel, true);
+    s_book_count_started = false;
+    read_pico_sd_cancel_space_refresh();
+    file_search_close(s_file_search);
+    s_file_search = NULL;
+    if (!s_counts_valid) s_book_count_dirty = true;
+#else
     file_search_stop();
+#endif
     s_count = s_page = 0;
 #ifndef ESP_PLATFORM
     if (!files_alloc()) { snprintf(s_message,sizeof(s_message),"内存不足"); return; }
 #endif
     s_message[0] = 0;
-    read_pico_sd_get_info(&s_sd);
-    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡尚未挂载"); return; }
 #ifdef ESP_PLATFORM
+    esp_err_t sd_err = read_pico_sd_get_info(&s_sd);
+    if (sd_err == ESP_ERR_NOT_FINISHED) {
+        s_sd_probing = true;
+        s_scan_pending = true;
+        snprintf(s_message, sizeof(s_message), "正在读取存储卡…");
+        return;
+    }
+    s_sd_probing = false;
+    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡尚未挂载"); return; }
     dir_requested=true;
     snprintf(s_message,sizeof(s_message),"正在读取目录…");
     return;
 #else
+    read_pico_sd_get_info(&s_sd);
+    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡尚未挂载"); return; }
     const char *root = folder_root(folder);
     s_count=read_folder_items(folder,root,s_view==FILE_VIEW_MOVE,s_files,NULL);
     if (s_count<0) { s_count=0; snprintf(s_message,sizeof(s_message),"目录不存在：%.60s",root); return; }
@@ -737,6 +1101,25 @@ static void file_search_notice(bool done){
     else snprintf(s_message,sizeof(s_message),"正在搜索子文件夹，已找到 %u 项",s_search_matches);
 }
 static void file_search_start(void){
+#ifdef ESP_PLATFORM
+    files_cancel_background();
+    file_search_close(s_file_search); s_file_search = NULL;
+    if (!files_alloc()) return;
+    if (s_file_selecting && file_selected_count() && !file_batch_prepare()) return;
+    s_scan_pending = false;
+    s_count = s_page = 0; s_search_matches = s_search_errors = 0;
+    if (!s_search_root[0]) copy_utf8(s_search_root, sizeof(s_search_root), folder_root(s_folder));
+    esp_err_t sd_err = read_pico_sd_get_info(&s_sd);
+    if (sd_err == ESP_ERR_NOT_FINISHED) {
+        s_sd_probing = true; s_scan_pending = true;
+        snprintf(s_message, sizeof(s_message), "正在读取存储卡…");
+        return;
+    }
+    if (!s_sd.mounted) { snprintf(s_message, sizeof(s_message), "TF 卡尚未挂载"); return; }
+    s_bg_search_requested = true;
+    s_bg_search_copied = 0;
+    file_search_notice(false);
+#else
     file_search_stop();if(!files_alloc())return;
     if(s_file_selecting&&file_selected_count()&&!file_batch_prepare())return;
     s_scan_pending=false;
@@ -744,6 +1127,7 @@ static void file_search_start(void){
     if(!s_search_root[0])copy_utf8(s_search_root,sizeof(s_search_root),folder_root(s_folder));
     s_file_search=file_search_begin(s_search_root,s_file_query,file_search_found,NULL);
     if(!s_file_search)snprintf(s_message,sizeof(s_message),"无法搜索当前文件夹");else file_search_notice(false);
+#endif
 }
 static app_redraw_t file_search_apply(void){
     ui_keyboard_end();s_view=FILE_VIEW_LIST;s_page=0;
@@ -752,11 +1136,11 @@ static app_redraw_t file_search_apply(void){
     scan_folder(s_folder);return APP_REDRAW_FULL;
 }
 static app_redraw_t file_search_clear(void){
-    file_search_stop();s_file_query[0]=s_search_root[0]=0;scan_folder(s_folder);return APP_REDRAW_PAGE;
+    files_stop_search();s_file_query[0]=s_search_root[0]=0;scan_folder(s_folder);return APP_REDRAW_PAGE;
 }
 static void rescan_current(void) {
     if (s_folder>=0) scan_folder(s_folder);
-    else { file_search_stop(); s_scan_pending=true; }
+    else { files_stop_search(); s_counts_valid = false; s_scan_pending=true; }
 }
 
 // 书籍总数独立于当前目录/列表上限；空闲分片遍历，离开/写操作前关闭目录。
@@ -792,8 +1176,11 @@ static void file_book_count_worker(void *arg) {
             DIR *dir=opendir(count_category_paths[i]);
             if (!dir) continue;
             struct dirent *entry;
-            while (!atomic_load(&s_book_count_cancel) && (entry=readdir(dir)))
+            unsigned seen = 0;
+            while (!atomic_load(&s_book_count_cancel) && (entry=readdir(dir))) {
                 if (supported(i+1,entry->d_name)) ++category_counts[i];
+                if (++seen % 16 == 0) vTaskDelay(1);
+            }
             closedir(dir);
         }
     }
@@ -803,7 +1190,7 @@ static void file_book_count_worker(void *arg) {
     while (search && !file_search_stats(search).done &&
            !atomic_load(&s_book_count_cancel) && read_pico_sd_io_ready()) {
         file_search_step(search, 1);
-        if (++entries % 16 == 0) vTaskDelay(1);
+        if (++entries % 4 == 0) vTaskDelay(1);
     }
     file_search_stats_t stats = file_search_stats(search);
     s_book_count_error = !search || !stats.done || stats.errors != 0;
@@ -1109,7 +1496,7 @@ static void render_content(app_ctx_t *ctx, uint8_t *fb) {
             if(storage_space_valid(&s_sd)){char used[32];storage_amount(used,sizeof(used),s_sd.filesystem_bytes-s_sd.free_bytes);snprintf(usage,sizeof(usage),"已用 %s",used);}
             if(storage_space_valid(&s_sd))storage_amount(available,sizeof(available),s_sd.free_bytes);else snprintf(available,sizeof(available),"统计中");
             snprintf(quota,sizeof(quota),"%s 可用",available);
-        }else{snprintf(total,sizeof(total),"—");snprintf(quota,sizeof(quota),"%s",sd_needs_format()?"需要格式化":"未挂载");snprintf(usage,sizeof(usage),"%s",s_sd_notice[0]?s_sd_notice:s_sd_format_confirm?"将清空卡内全部数据，再点确认":"请检查 TF 卡");}
+        }else{snprintf(total,sizeof(total),"—");snprintf(quota,sizeof(quota),"%s",sd_needs_format()?"需要格式化":(!strcmp(s_sd_notice,"正在读取存储卡…")?"读取中":"未挂载"));snprintf(usage,sizeof(usage),"%s",s_sd_notice[0]?s_sd_notice:s_sd_format_confirm?"将清空卡内全部数据，再点确认":"请检查 TF 卡");}
         ui_text_box(fb,(EpdRect){60,244,564,62},42,quota,EPD_DRAW_ALIGN_LEFT,false);
         char capacity[80];snprintf(capacity,sizeof(capacity),"总容量 %s",total);
         ui_text_box(fb,(EpdRect){60,308,290,30},20,capacity,EPD_DRAW_ALIGN_LEFT,false);
@@ -1147,41 +1534,192 @@ static void render(app_ctx_t *ctx,uint8_t *fb) {
     s_render_secondary=previous;
 }
 
+static EpdRect files_category_union_rect(void) {
+    EpdRect first = ui_files_category_rect(0), last = ui_files_category_rect(2);
+    return (EpdRect){first.x, first.y, last.x + last.width - first.x, first.height};
+}
+
+static app_redraw_t files_partial_refresh(app_ctx_t *ctx, EpdRect area) {
+    if (!ctx || !ctx->fb || area.width <= 0 || area.height <= 0) return APP_REDRAW_PAGE;
+    render(ctx, ctx->fb);
+    s_partial_area = area;
+    s_partial_paint_pending = true;
+    return APP_REDRAW_AREA;
+}
+
+static void files_return_to_hub(void) {
+#ifdef ESP_PLATFORM
+    cancel_directory();
+    bg_search_cancel();
+    file_search_close(s_file_search);
+    s_file_search = NULL;
+    s_folder = -1;
+    bool fresh = !s_book_count_dirty && s_counts_valid &&
+        s_counts_sd_gen == read_pico_sd_generation() &&
+        s_counts_mutation_gen == s_files_mutation_gen;
+    if (!fresh) {
+        s_counts_valid = false;
+        s_book_count_dirty = true;
+    }
+#else
+    file_search_stop();
+    s_folder = -1;
+#endif
+}
+
 static void on_enter(app_ctx_t *ctx) {
-    file_search_stop();s_file_query[0]=s_search_root[0]=0;
+    files_cancel_background();
+    file_search_close(s_file_search); s_file_search = NULL;
+    s_file_query[0]=s_search_root[0]=0;
     s_file_selecting=s_batch_running=false;s_batch_count=0;
     (void)ctx;
     s_pager_pressed=UI_PAGER_NONE;s_pager_paint_pending=false;
+    s_partial_paint_pending=false;
     s_folder = s_requested_folder; s_requested_folder = -1;
     s_shelf_picker=s_folder==3;
     s_view = s_shelf_picker?FILE_VIEW_MOVE:FILE_VIEW_LIST;
     s_delete_confirm = false;
     snprintf(s_dir, sizeof(s_dir), "/sdcard");
-    s_page = 0; s_scan_pending = true;
-    read_pico_sd_start_probe();
-    read_pico_sd_get_info(&s_sd);
+    s_page = 0;
     s_count=0;
     s_space_poll_ms=ctx->now_ms;
     s_sd_format_confirm = false;
     s_sd_notice[0] = 0;
 
+    read_pico_sd_start_probe();
+    esp_err_t sd_err = read_pico_sd_get_info(&s_sd);
+    s_sd_probing = (sd_err == ESP_ERR_NOT_FINISHED);
+    if (s_sd_probing) {
+        s_scan_pending = true;
+        snprintf(s_sd_notice, sizeof(s_sd_notice), "正在读取存储卡…");
+        if (s_folder >= 0) snprintf(s_message, sizeof(s_message), "正在读取存储卡…");
+        return;
+    }
+    s_scan_pending = false;
+    if (s_folder >= 0) {
+        scan_folder(s_folder);
+        return;
+    }
+    if (s_sd.mounted) {
+        uint32_t gen = read_pico_sd_generation();
+        bool fresh = !s_book_count_dirty && s_counts_valid &&
+            s_counts_sd_gen == gen && s_counts_mutation_gen == s_files_mutation_gen;
+        if (!fresh) {
+            s_counts_valid = false;
+            s_book_count_dirty = true;
+        }
+    } else {
+        s_counts_valid = false;
+        s_book_count_dirty = false;
+        memset(s_counts, 0, sizeof(s_counts));
+    }
 }
 static void on_media_lost(app_ctx_t *ctx) {
     if(s_shelf_picker) ui_nav_request(ctx,1);
+    files_cancel_background();
+#ifdef ESP_PLATFORM
+    atomic_store(&s_op_cancel, true);
+#endif
     file_search_stop();s_file_query[0]=s_search_root[0]=0;
     s_batch_running=false;
     s_pager_pressed=UI_PAGER_NONE;s_pager_paint_pending=false;
+    s_partial_paint_pending=false;
+    s_sd_probing=false;
+    s_counts_valid=false;
+    ++s_files_mutation_gen;
     (void)ctx; ui_keyboard_end(); s_folder = -1; s_count = 0; s_scan_pending = false;
     s_view = FILE_VIEW_LIST; s_delete_confirm = false;
+    s_sd_notice[0]=0;
     memset(s_counts, 0, sizeof(s_counts)); read_pico_sd_get_info(&s_sd);
 }
 static void on_media_ready(app_ctx_t *ctx) {
     (void)ctx;
+    s_counts_valid = false;
+    ++s_files_mutation_gen;
     s_scan_pending = true;
 }
+#ifdef ESP_PLATFORM
+static app_redraw_t bg_search_tick(app_ctx_t *ctx) {
+    bg_search_reap();
+    if (atomic_load(&s_bg_search_running)) {
+        if (!s_bg_search_started || s_view != FILE_VIEW_LIST || ctx->consumed || (ctx->touch && ctx->touch->touched))
+            return APP_REDRAW_NONE;
+        unsigned ready = atomic_load(&s_bg_search_ready);
+        unsigned matched = atomic_load(&s_bg_search_matched);
+        unsigned errors = atomic_load(&s_bg_search_errors);
+        bool changed = ready > s_bg_search_copied || matched != s_search_matches || errors != s_search_errors;
+        if (!changed || ctx->now_ms - s_search_painted_ms < 500) return APP_REDRAW_NONE;
+        file_item_t *stage = atomic_load(&s_bg_search_buf);
+        if (stage && files_alloc() && ready > s_bg_search_copied) {
+            if (ready > FILE_MAX) ready = FILE_MAX;
+            memcpy(s_files + s_bg_search_copied, stage + s_bg_search_copied,
+                   (ready - s_bg_search_copied) * sizeof(*s_files));
+            s_bg_search_copied = ready;
+            s_count = (int)ready;
+            file_selection_restore();
+        }
+        s_search_matches = matched;
+        s_search_errors = errors;
+        file_search_notice(false);
+        s_search_painted_ms = ctx->now_ms;
+        return APP_REDRAW_PAGE;
+    }
+    if (s_bg_search_requested) {
+        if (atomic_load(&dir_running) || atomic_load(&s_book_count_running) || atomic_load(&s_op_running))
+            return APP_REDRAW_NONE;
+        s_bg_search_requested = false;
+        file_item_t *stage = heap_caps_calloc(FILE_MAX, sizeof(*stage), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!stage) {
+            snprintf(s_message, sizeof(s_message), "内存不足，无法搜索");
+            return APP_REDRAW_PAGE;
+        }
+        copy_utf8(s_bg_search_root, sizeof(s_bg_search_root), s_search_root);
+        copy_utf8(s_bg_search_query, sizeof(s_bg_search_query), s_file_query);
+        atomic_store(&s_bg_search_buf, stage);
+        atomic_store(&s_bg_search_ready, 0u);
+        atomic_store(&s_bg_search_matched, 0u);
+        atomic_store(&s_bg_search_errors, 0u);
+        atomic_store(&s_bg_search_done, false);
+        atomic_store(&s_bg_search_cancel, false);
+        atomic_store(&s_bg_search_running, true);
+        s_bg_search_copied = 0;
+        if (xTaskCreate(bg_search_task, "file_srch", 4096, stage, 1, NULL) == pdPASS) {
+            s_bg_search_started = true;
+            s_search_painted_ms = ctx->now_ms;
+            return APP_REDRAW_NONE;
+        }
+        atomic_store(&s_bg_search_running, false);
+        free(atomic_exchange(&s_bg_search_buf, NULL));
+        snprintf(s_message, sizeof(s_message), "无法搜索当前文件夹");
+        return APP_REDRAW_PAGE;
+    }
+    if (!s_bg_search_started) return APP_REDRAW_NONE;
+    s_bg_search_started = false;
+    file_item_t *stage = atomic_exchange(&s_bg_search_buf, NULL);
+    unsigned ready = atomic_load(&s_bg_search_ready);
+    if (ready > FILE_MAX) ready = FILE_MAX;
+    s_search_matches = atomic_load(&s_bg_search_matched);
+    s_search_errors = atomic_load(&s_bg_search_errors);
+    if (stage) {
+        free(s_files);
+        s_files = stage;
+        s_count = (int)ready;
+        if (s_count > 1) qsort(s_files, s_count, sizeof(*s_files), compare_files);
+        file_selection_restore();
+    }
+    file_search_notice(true);
+    s_search_painted_ms = ctx->now_ms;
+    return APP_REDRAW_PAGE;
+}
+#endif
+
 static app_redraw_t rename_paint(app_ctx_t *ctx, bool field);
 static app_redraw_t on_tick(app_ctx_t *ctx) {
-    if(s_batch_running)return file_batch_tick();
+    if(s_batch_running){
+        app_redraw_t r = file_batch_tick();
+        if (!s_batch_running) { ++s_files_mutation_gen; s_counts_valid = false; }
+        return r;
+    }
     if (s_view == FILE_VIEW_RENAME || s_view == FILE_VIEW_SEARCH) {
         if (ctx->consumed) return APP_REDRAW_NONE;
         bool held = !ctx->released && ctx->touch && ctx->touch->touched && ctx->touch->count == 1;
@@ -1190,6 +1728,19 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         return ui_keyboard_idle_tick(ctx->touch && ctx->touch->touched, ctx->now_ms) == UI_KEYBOARD_CHANGED
             ? rename_paint(ctx, false) : APP_REDRAW_NONE;
     }
+#ifdef ESP_PLATFORM
+    if (s_op_started && !atomic_load(&s_op_running) && !(ctx->touch && ctx->touch->touched)) {
+        return file_op_tick(ctx);
+    }
+    {
+        app_redraw_t sr = bg_search_tick(ctx);
+        if (sr != APP_REDRAW_NONE) return sr;
+    }
+    if (!s_scan_pending && !atomic_load(&s_op_running) && (dir_requested || dir_started)) {
+        if (!(ctx->touch && ctx->touch->touched)) return directory_tick();
+        return APP_REDRAW_NONE;
+    }
+#else
     if(s_file_search&&s_view==FILE_VIEW_LIST&&!ctx->consumed&&!(ctx->touch&&ctx->touch->touched)){
         file_search_step(s_file_search,24);file_search_stats_t stats=file_search_stats(s_file_search);
         s_search_matches=stats.matched;s_search_errors=stats.errors;file_search_notice(stats.done);
@@ -1197,32 +1748,51 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if(stats.done||ctx->now_ms-s_search_painted_ms>=500){s_search_painted_ms=ctx->now_ms;return APP_REDRAW_PAGE;}
         return APP_REDRAW_NONE;
     }
-#ifdef ESP_PLATFORM
-    if (!s_scan_pending && (dir_requested || dir_started)) return directory_tick();
 #endif
     if(!s_scan_pending&&s_view==FILE_VIEW_LIST&&s_folder<0&&s_sd.mounted&&!ctx->consumed&&
        !(ctx->touch&&ctx->touch->touched)&&file_book_count_pending()){
-        return file_book_count_tick()?APP_REDRAW_PAGE:APP_REDRAW_NONE;
+#ifdef ESP_PLATFORM
+        if (atomic_load(&s_op_running)) return APP_REDRAW_NONE;
+#endif
+        if (file_book_count_tick()) {
+            s_counts_valid = !s_book_count_incomplete;
+            s_counts_sd_gen = read_pico_sd_generation();
+            s_counts_mutation_gen = s_files_mutation_gen;
+            return files_partial_refresh(ctx, files_category_union_rect());
+        }
+        return APP_REDRAW_NONE;
     }
     if (!s_scan_pending) {
-        if (s_folder<0 && s_sd.mounted && !(ctx->touch && ctx->touch->touched) && ctx->now_ms-s_space_poll_ms>=
-            (s_sd.space_valid?15000:500)
-            ) {
+        if (s_folder<0 && s_sd.mounted && !(ctx->touch && ctx->touch->touched)
+#ifdef ESP_PLATFORM
+            && !atomic_load(&s_op_running) && !atomic_load(&dir_running) && !atomic_load(&s_book_count_running)
+#endif
+            && ctx->now_ms-s_space_poll_ms>=(s_sd.space_valid?15000:150)) {
             s_space_poll_ms=ctx->now_ms;
             read_pico_sd_info_t previous=s_sd;
             (void)read_pico_sd_start_space_refresh();
             read_pico_sd_get_info(&s_sd);
             if (previous.space_valid!=s_sd.space_valid || previous.filesystem_bytes!=s_sd.filesystem_bytes || previous.free_bytes!=s_sd.free_bytes)
-                return APP_REDRAW_PAGE;
+                return files_partial_refresh(ctx, storage_card_rect());
         }
         return APP_REDRAW_NONE;
     }
     if (read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
     s_scan_pending = false;
+    s_sd_probing = false;
+    if (!strcmp(s_sd_notice, "正在读取存储卡…")) s_sd_notice[0] = 0;
     s_space_poll_ms=ctx->now_ms;
-    for (int i = 0; i < 3; ++i) s_counts[i] = count_root(i);
-    if (s_folder >= 0) scan_folder(s_folder);
-    else { s_count=0; s_page=0; }
+    if (s_folder >= 0) {
+        scan_folder(s_folder);
+        return APP_REDRAW_PAGE;
+    }
+    s_count=0; s_page=0;
+    if (s_sd.mounted) {
+        for (int i = 0; i < 3; ++i) s_counts[i] = count_root(i);
+    } else {
+        s_counts_valid = false;
+        memset(s_counts, 0, sizeof(s_counts));
+    }
     return APP_REDRAW_PAGE;
 }
 
@@ -1257,6 +1827,8 @@ static void delete_selected(void) {
         return;
     }
     repair_deleted_directories();
+    ++s_files_mutation_gen;
+    s_counts_valid = false;
     book_store_notify_changed();
     s_view = FILE_VIEW_LIST; s_delete_confirm = false;
     rescan_current();
@@ -1301,6 +1873,8 @@ static app_redraw_t save_rename(void) {
     }
     sync_moved_settings(old_path, destination);
     notify_moved_tree(old_path, destination, 0);
+    ++s_files_mutation_gen;
+    s_counts_valid = false;
     book_store_notify_changed();
     copy_utf8(s_selected.path, sizeof(s_selected.path), destination);
     s_view = FILE_VIEW_ACTIONS;
@@ -1313,12 +1887,28 @@ static app_redraw_t action_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev)
     const int y=(int)ev->y0-file_sheet_offset();
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     if (y < 430 || (ev->x0 >= 596 && y < 510) || y >= 918) {
+#ifdef ESP_PLATFORM
+        if (atomic_load(&s_op_running) && s_op.kind == FILE_OP_COPY) {
+            atomic_store(&s_op_cancel, true);
+            snprintf(s_message, sizeof(s_message), "正在取消复制…");
+            return APP_REDRAW_PAGE;
+        }
+#endif
         s_view = FILE_VIEW_LIST; s_delete_confirm = false; rescan_current(); return APP_REDRAW_PAGE;
     }
+#ifdef ESP_PLATFORM
+    if (atomic_load(&s_op_running) || s_op_started) return APP_REDRAW_NONE;
+#endif
     if (s_delete_confirm) {
         if (y >= 788 && y < 864) {
             if (ev->x0 < 342) s_delete_confirm = false;
-            else delete_selected();
+            else {
+#ifdef ESP_PLATFORM
+                (void)file_op_start_delete();
+#else
+                delete_selected();
+#endif
+            }
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
@@ -1327,10 +1917,14 @@ static app_redraw_t action_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev)
         int action = (y >= 770 ? 2 : 0) + (ev->x0 >= 352 ? 1 : 0);
         if (action == 0) editor_start();
         else if (action == 1) {
+#ifdef ESP_PLATFORM
+            (void)file_op_start_copy();
+#else
             char copied[128] = {0};
             esp_err_t err = copy_selected_item(copied);
             if (err == ESP_OK) snprintf(s_message, sizeof(s_message), "已复制：%.74s", copied);
             else snprintf(s_message, sizeof(s_message), err == ESP_ERR_NO_MEM ? "内存不足，复制失败" : "复制失败，请检查空间");
+#endif
         } else if (action == 2) start_move();
         else { s_delete_confirm = true; s_message[0] = 0; }
         return ctx->request_app ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
@@ -1346,6 +1940,12 @@ static app_redraw_t rename_paint(app_ctx_t *ctx, bool field) {
     return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
 }
 static bool files_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    bool partial = s_partial_paint_pending; s_partial_paint_pending = false;
+    if (partial && redraw == APP_REDRAW_AREA && !ctx->request_app) {
+        guard_draw_result(ctx->hl, update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM,
+            app_settings_main_fast_refresh() ? MODE_DU : MODE_GL16, s_partial_area));
+        return true;
+    }
     bool pager=s_pager_paint_pending;s_pager_paint_pending=false;
     if(pager&&redraw==APP_REDRAW_AREA&&!ctx->request_app&&
         (s_view==FILE_VIEW_LIST||s_view==FILE_VIEW_MOVE)){
@@ -1515,7 +2115,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if(long_press&&s_folder==3&&ev->y0>=79&&ev->y0<145){s_view=FILE_VIEW_DIR_OPTIONS;return APP_REDRAW_PAGE;}
     if (long_press && ev->y0 < (s_folder >= 0 ? UI_FILES_LIST_TOP : UI_LOCK_HEIGHT)) return APP_REDRAW_NONE;
     int tab = s_file_selecting ? -1 : files_nav_hit(ev->x0, ev->y0);
-    if (!long_press && tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
+    if (!long_press && tab >= 0) { files_cancel_background(); ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
     if (s_folder >= 0) {
         if (!long_press && ev->y0 < 185) {
             if(s_file_query[0]&&!s_file_selecting)return file_search_clear();
@@ -1523,7 +2123,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             if (s_folder == 3 && strcmp(s_dir, "/sdcard")) {
                 char *slash = strrchr(s_dir, '/'); if (slash) *slash = 0;
                 scan_folder(3);
-            } else { file_search_stop(); s_folder = -1; }
+            } else { files_return_to_hub(); }
             return APP_REDRAW_PAGE;
         }
         int row = file_entry_hit(ev->x0,ev->y0);
@@ -1535,7 +2135,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             }
             if(s_file_selecting){s_files[index].selected=!s_files[index].selected;s_batch_count=0;return APP_REDRAW_PAGE;}
             if (s_files[index].is_dir) {
-                file_search_stop();s_file_query[0]=s_search_root[0]=0;s_folder=3;
+                files_stop_search();s_file_query[0]=s_search_root[0]=0;s_folder=3;
                 if (strlen(s_files[index].path) >= sizeof(s_dir)) {
                     snprintf(s_message, sizeof(s_message), "目录路径过长"); return APP_REDRAW_PAGE;
                 }
@@ -1558,6 +2158,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             s_sd_notice[0] = 0;
         } else {
             s_sd_format_confirm = false;
+#ifdef ESP_PLATFORM
+            file_op_start_format();
+#else
             snprintf(s_sd_notice, sizeof(s_sd_notice), "正在格式化…");
             esp_err_t err = (book_cover_jobs_quiesce(0) && ui_avatar_quiesce(0)) ? read_pico_sd_format() : ESP_ERR_NOT_FINISHED;
             read_pico_sd_get_info(&s_sd);
@@ -1569,6 +2172,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             } else {
                 snprintf(s_sd_notice, sizeof(s_sd_notice), "格式化失败：%s", esp_err_to_name(err));
             }
+#endif
         }
         return APP_REDRAW_PAGE;
     }
@@ -1580,6 +2184,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         s_sd_notice[0] = 0;
     }
     for (int i = 0; !long_press && i < 4; ++i) if (ui_rect_hit(home_transfer_rect(i), ev->x0, ev->y0)) {
+        files_cancel_background();
+        ++s_files_mutation_gen;
         if(i==3){
             extern const app_desc_t app_cloud_sync;
             ctx->request_app=&app_cloud_sync;return APP_REDRAW_NONE;
@@ -1591,7 +2197,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         ctx->request_app = &app_transfer;
         return APP_REDRAW_NONE;
     }
-    if(!long_press&&ui_rect_hit(storage_card_rect(),ev->x0,ev->y0)&&s_sd.mounted){s_folder=3;copy_utf8(s_dir,sizeof(s_dir),"/sdcard");scan_folder(3);return APP_REDRAW_PAGE;}
+    if(!long_press&&ui_rect_hit(storage_card_rect(),ev->x0,ev->y0)&&(s_sd.mounted||s_sd_probing)){s_folder=3;copy_utf8(s_dir,sizeof(s_dir),"/sdcard");scan_folder(3);return APP_REDRAW_PAGE;}
     for(int i=0;!long_press&&i<3;++i)if(ui_rect_hit(ui_files_category_rect(i),ev->x0,ev->y0)){
         const int folders[]={0,2,1};s_folder=folders[i];s_file_selecting=false;s_batch_count=0;scan_folder(s_folder);return APP_REDRAW_PAGE;
     }
@@ -1610,6 +2216,13 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     if (key == 1) { ui_nav_request(ctx, 0); return APP_REDRAW_NONE; }
     if (s_view == FILE_VIEW_RENAME || s_view == FILE_VIEW_SEARCH) { ui_keyboard_end(); s_view = FILE_VIEW_ACTIONS; return APP_REDRAW_PAGE; }
     if (s_view == FILE_VIEW_ACTIONS) {
+#ifdef ESP_PLATFORM
+        if (atomic_load(&s_op_running) && s_op.kind == FILE_OP_COPY) {
+            atomic_store(&s_op_cancel, true);
+            snprintf(s_message, sizeof(s_message), "正在取消复制…");
+            return APP_REDRAW_PAGE;
+        }
+#endif
         s_view = FILE_VIEW_LIST; s_delete_confirm = false; rescan_current(); return APP_REDRAW_PAGE;
     }
     if (s_folder >= 0) {
@@ -1617,9 +2230,10 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
         if (s_folder == 3 && strcmp(s_dir, "/sdcard")) {
             char *slash = strrchr(s_dir, '/'); if (slash) *slash = 0;
             scan_folder(3);
-        } else { file_search_stop(); s_folder = -1; }
+        } else { files_return_to_hub(); }
         return APP_REDRAW_PAGE;
     }
+    files_cancel_background();
     ui_nav_request(ctx, 0);
     return APP_REDRAW_NONE;
 }
@@ -1637,7 +2251,10 @@ static bool files_back_swipe_area(app_ctx_t *ctx,const ui_gesture_event_t *event
 }
 static void files_before_lock(app_ctx_t *ctx) {
 #ifdef ESP_PLATFORM
-    if(dir_started || dir_requested) s_scan_pending=true;
+    if(dir_started || dir_requested || s_bg_search_started || s_bg_search_requested) s_scan_pending=true;
+    bg_search_cancel();
+    read_pico_sd_cancel_space_refresh();
+    atomic_store(&s_op_cancel, true);
 #endif
     file_book_count_invalidate();
     if(s_file_search){file_search_stop();s_scan_pending=true;}
@@ -1648,7 +2265,18 @@ static void files_before_lock(app_ctx_t *ctx) {
         s_view=FILE_VIEW_LIST;s_file_selecting=true;s_scan_pending=true;
     }
 }
-static void files_exit(app_ctx_t *ctx) { files_before_lock(ctx);file_search_stop(); ui_keyboard_end();s_batch_running=s_file_selecting=false;s_batch_count=0;free(s_batch);s_batch=NULL;free(s_files);s_files=NULL; }
+static void files_exit(app_ctx_t *ctx) {
+    bool keep_valid = s_counts_valid;
+    files_before_lock(ctx);
+    s_counts_valid = keep_valid;
+    if (keep_valid) s_book_count_dirty = false;
+    files_stop_search();
+    if (keep_valid) s_book_count_dirty = false;
+    ui_keyboard_end();
+    s_partial_paint_pending = false;
+    s_batch_running=s_file_selecting=false;s_batch_count=0;
+    free(s_batch);s_batch=NULL;free(s_files);s_files=NULL;
+}
 
 const app_desc_t app_files = {
     .binary_ui = false,

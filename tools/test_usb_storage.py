@@ -60,6 +60,7 @@ int usb_new_phy(const usb_phy_config_t *config,usb_phy_handle_t *handle);
 int usb_del_phy(usb_phy_handle_t handle);
 typedef struct {bool mounted;} read_pico_sd_info_t;
 int read_pico_sd_get_info(read_pico_sd_info_t *info);
+void read_pico_sd_cancel_space_refresh(void);
 int read_pico_sd_sync(void);
 int read_pico_sd_remount(void);
 bool ttf_font_is_builtin(void);
@@ -87,12 +88,13 @@ UNIT = r'''
 #include <stdio.h>
 static bool mounted=true,host,driver,msc,connected;
 static sdmmc_card_t *borrowed;
-static int stage,delete_error,usb_error,msc_error,busy,deletes,remounts,phy_restores;
+static int stage,delete_error,usb_error,msc_error,busy,deletes,remounts,phy_restores,space_cancels;
 static int failed(int where){return stage==where?ESP_FAIL:ESP_OK;}
 void vTaskDelay(int ms){assert(ms>0);}
 const char *esp_err_to_name(int e){(void)e;return "test";}
 int read_pico_sd_get_info(read_pico_sd_info_t *i){i->mounted=mounted;return ESP_OK;}
-int read_pico_sd_sync(void){assert(mounted);mounted=false;return ESP_OK;}
+void read_pico_sd_cancel_space_refresh(void){++space_cancels;}
+int read_pico_sd_sync(void){assert(mounted&&space_cancels>0);mounted=false;return ESP_OK;}
 int read_pico_sd_remount(void){assert(!driver&&!borrowed&&!msc&&!host);mounted=true;++remounts;return ESP_OK;}
 bool ttf_font_is_builtin(void){return true;}
 int ttf_font_open_builtin(void){return ESP_OK;}

@@ -118,8 +118,10 @@ esp_err_t usb_storage_start(void) {
     if (s_active) return ESP_OK;
     read_pico_sd_info_t info = {0};
     if (read_pico_sd_get_info(&info) != ESP_OK || !info.mounted) return ESP_ERR_INVALID_STATE;
-    // 字体文件在 SD 上，先关闭句柄再卸载。/ Close the SD-backed font before unmounting.
+    // 字体文件在 SD 上，先关闭句柄再卸载；同时取消后台空间统计，避免久等 FAT 扫描。
+    // Close the SD-backed font and cancel any background space scan before unmounting.
     if (!ttf_font_is_builtin()) ttf_font_open_builtin();
+    read_pico_sd_cancel_space_refresh();
     esp_err_t err = read_pico_sd_sync();
     if (err != ESP_OK) return err;
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();

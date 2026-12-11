@@ -302,8 +302,8 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
     },
     "components/read_pico/include/read_pico_sd.h": {
-      "sha256": "85fad7eb72351a5b021719a8366e2f1a66a1a169d0bbecd1ca5fa4aa1521a1de",
-      "reason": "5e10ab4: Guard SD operations while an asynchronous directory listing is active."
+      "sha256": "e5eb6cd74a58692e75559cb3a6d1a457ad227a6757c67c4218ed6c6f25570cfa",
+      "reason": "2026-12-11 F1-1: Add cancellable chunked FAT32 space refresh and mount generation APIs so background SD accounting never blocks foreground file/USB operations."
     },
     "components/read_pico_pmu/CMakeLists.txt": {
       "sha256": "edea611555c6917be6d313610e930014eaad73b9ab1e17b23e6e292dbef06f28",
@@ -354,8 +354,8 @@
       "reason": "2026-11-22 user requests confirmed shutdown-path fixes and timestamp alignment: preserve opt9 OP flags; report/retain failed shutdown, bounded idle retry and PMIC recovery before restart; command phase timestamps, no waveform/voltage/pin sequencing change. Local only, no flash/publication/push."
     },
     "components/read_pico/read_pico_sd.c": {
-      "sha256": "365728c309316932ca08f866281837008fe60f44cc12b0344c2fffd14ab17ddb",
-      "reason": "5e10ab4: Guard SD operations while an asynchronous directory listing is active."
+      "sha256": "90305b6e6c05666e5f9a3802d436b61a605337a8798ef5933f9ac5cbcd07ce0a",
+      "reason": "2026-12-11 F1-1: Add cancellable chunked FAT32 free-cluster accounting with per-chunk FatFs mutex release and monotonic mount generation."
     }
   },
   "source_archive": "s31-final-2026-11-21"

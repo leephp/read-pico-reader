@@ -34,6 +34,13 @@ static bool version_triplet(const char **cursor, unsigned *parts) {
 static bool version_parts(const char *s, unsigned parts[VERSION_FIELDS]) {
     if (!s || strlen(s) > 32) return false;
     memset(parts, 0, VERSION_FIELDS * sizeof(*parts));
+    if (!strncmp(s, "qdsx-v", 6)) {
+        s += 6;
+        // 独立 qdsx-vX.Y.Z 版本排序在所有旧 0.3.3-rcN[-qdsx-v...] 之后。
+        // Standalone qdsx-vX.Y.Z versions sort after all legacy X.Y.Z-rcN[-qdsx-v...] versions.
+        parts[0] = 65536;
+        return version_triplet(&s, parts + 5) && !*s;
+    }
     if (!version_triplet(&s, parts)) return false;
     parts[3] = 65536; // Stable releases sort after all RCs of the same base.
     if (!*s) return true;

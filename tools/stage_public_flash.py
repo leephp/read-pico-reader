@@ -37,7 +37,8 @@ def stage_web_package(output: Path, package: Path, source_commit: str, build_dat
     board = json.loads((ROOT / "boards/pico/board.json").read_text())
     version = board["version"]
     manifest = json.loads((package / "manifest.json").read_text())
-    if not (re.fullmatch(ARCHIVE_VERSION, version) and "-qdsx-v" in version
+    is_qdsx = version.startswith("qdsx-v") or "-qdsx-v" in version
+    if not (re.fullmatch(ARCHIVE_VERSION, version) and is_qdsx
             and manifest["version"] == version and manifest["board"] == "pico"
             and manifest["project"] == board["project"] and re.fullmatch(r"[0-9a-f]{40}", source_commit)):
         raise ValueError("Pico USB build identity does not match the checked-out board")
@@ -82,7 +83,8 @@ def stage_web_package(output: Path, package: Path, source_commit: str, build_dat
         manifest.update(new_install_prompt_erase=True, updated_at=build_date,
                         pico_ota={"layout": "pico-dual-4m-v1", "base_version": version, "rollback": True})
         (output / relative).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        releases.insert(0, {"version": version, "display_name": "厂长魔改版 · qdsx-" + version.split("-qdsx-")[1],
+        qdsx_label = version if version.startswith("qdsx-") else "qdsx-" + version.split("-qdsx-")[1]
+        releases.insert(0, {"version": version, "display_name": "厂长魔改版 · " + qdsx_label,
                             "manifest": relative.as_posix(), "bin": binary, "files": files,
                             "source_commit": source_commit})
     catalog_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")

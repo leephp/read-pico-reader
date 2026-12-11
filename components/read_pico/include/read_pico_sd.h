@@ -44,6 +44,12 @@ esp_err_t read_pico_sd_get_info(read_pico_sd_info_t* info);
 esp_err_t read_pico_sd_refresh_space(void);
 /// 异步只读统计；保持已挂载快照，完成后get_info返回更新结果。/ Read-only background accounting; get_info remains mounted and later exposes the result.
 esp_err_t read_pico_sd_start_space_refresh(void);
+/// 取消进行中的后台空间统计，让前台文件操作或 USB 独占立即获得卡总线。
+/// Cancel an in-flight background space scan so foreground file I/O or USB handoff proceeds promptly.
+void read_pico_sd_cancel_space_refresh(void);
+/// 单调递增的挂载/格式化代次，供页面判断缓存计数与目录快照是否过期。
+/// Monotonic mount/format generation so pages can tell whether cached counts/listings are stale.
+uint32_t read_pico_sd_generation(void);
 /// 主循环定期调用；后台只读检查总线，USB独占期间不可调用。
 /// Poll from the UI loop for background read-only bus checks; never poll during USB ownership.
 void read_pico_sd_poll_health(void);

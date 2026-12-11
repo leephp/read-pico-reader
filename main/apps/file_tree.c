@@ -22,6 +22,9 @@
 #define TREE_DEPTH_MAX 8u
 #define TREE_NODES_MAX 1000u
 #define TREE_PATH_MAX 288u
+#if !defined(ESP_PLATFORM) && !defined(ESP_ERR_NOT_FINISHED)
+#define ESP_ERR_NOT_FINISHED 0x203
+#endif
 
 static int tree_stat(const char *path, struct stat *out) {
 #ifdef ESP_PLATFORM
@@ -51,7 +54,9 @@ static bool child_path(const char *parent, const char *name, char out[TREE_PATH_
     return n > 0 && (unsigned)n < TREE_PATH_MAX;
 }
 
-static esp_err_t inspect_at(const char *path, unsigned depth, file_tree_info_t *info) {
+static esp_err_t inspect_at(const char *path, unsigned depth, file_tree_info_t *info,
+                            file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
+    if (cancel_cb && cancel_cb(cancel_ctx)) return ESP_ERR_NOT_FINISHED;
     if (depth > TREE_DEPTH_MAX || ++info->nodes > TREE_NODES_MAX) return ESP_ERR_INVALID_SIZE;
     struct stat st;
     if (tree_stat(path, &st)) return ESP_FAIL;
@@ -66,26 +71,35 @@ static esp_err_t inspect_at(const char *path, unsigned depth, file_tree_info_t *
     char *child = tree_buffer(TREE_PATH_MAX);
     if (!child) { closedir(dir); return ESP_ERR_NO_MEM; }
     esp_err_t err = ESP_OK;
+    unsigned step = 0;
     struct dirent *entry;
     while ((entry = readdir(dir))) {
+        if (cancel_cb && cancel_cb(cancel_ctx)) { err = ESP_ERR_NOT_FINISHED; break; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         if (!child_path(path, entry->d_name, child)) { err = ESP_ERR_INVALID_SIZE; break; }
-        err = inspect_at(child, depth + 1, info);
+        err = inspect_at(child, depth + 1, info, cancel_cb, cancel_ctx);
         if (err != ESP_OK) break;
+#ifdef ESP_PLATFORM
+        if (++step % 8 == 0) vTaskDelay(1);
+#else
+        (void)step;
+#endif
     }
     free(child);
-    if (closedir(dir)) err = ESP_FAIL;
+    if (closedir(dir) && err == ESP_OK) err = ESP_FAIL;
     return err;
 }
 
 esp_err_t file_tree_inspect(const char *path, file_tree_info_t *info) {
     if (!path || !*path || !info) return ESP_ERR_INVALID_ARG;
     *info = (file_tree_info_t){0};
-    return inspect_at(path, 0, info);
+    return inspect_at(path, 0, info, NULL, NULL);
 }
 
 static esp_err_t delete_at(const char *path, unsigned depth,
-                           file_tree_deleted_cb_t callback, void *ctx) {
+                           file_tree_deleted_cb_t callback, void *ctx,
+                           file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
+    if (cancel_cb && cancel_cb(cancel_ctx)) return ESP_ERR_NOT_FINISHED;
     if (depth > TREE_DEPTH_MAX) return ESP_ERR_INVALID_SIZE;
     struct stat st;
     if (tree_stat(path, &st)) return ESP_FAIL;
@@ -100,27 +114,41 @@ static esp_err_t delete_at(const char *path, unsigned depth,
     char *child = tree_buffer(TREE_PATH_MAX);
     if (!child) { closedir(dir); return ESP_ERR_NO_MEM; }
     esp_err_t err = ESP_OK;
+    unsigned step = 0;
     struct dirent *entry;
     while ((entry = readdir(dir))) {
+        if (cancel_cb && cancel_cb(cancel_ctx)) { err = ESP_ERR_NOT_FINISHED; break; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         if (!child_path(path, entry->d_name, child)) { err = ESP_ERR_INVALID_SIZE; break; }
-        err = delete_at(child, depth + 1, callback, ctx);
+        err = delete_at(child, depth + 1, callback, ctx, cancel_cb, cancel_ctx);
         if (err != ESP_OK) break;
+#ifdef ESP_PLATFORM
+        if (++step % 8 == 0) vTaskDelay(1);
+#else
+        (void)step;
+#endif
     }
     free(child);
-    if (closedir(dir)) err = ESP_FAIL;
+    if (closedir(dir) && err == ESP_OK) err = ESP_FAIL;
     if (err == ESP_OK && rmdir(path)) err = ESP_FAIL;
     if (err == ESP_OK && callback) callback(path, true, ctx);
     return err;
 }
 
-esp_err_t file_tree_delete(const char *path, file_tree_deleted_cb_t callback, void *ctx) {
-    file_tree_info_t info;
-    esp_err_t err = file_tree_inspect(path, &info);
-    return err == ESP_OK ? delete_at(path, 0, callback, ctx) : err;
+esp_err_t file_tree_delete_cancellable(const char *path, file_tree_deleted_cb_t callback, void *ctx,
+                                       file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
+    if (!path || !*path) return ESP_ERR_INVALID_ARG;
+    file_tree_info_t info = {0};
+    esp_err_t err = inspect_at(path, 0, &info, cancel_cb, cancel_ctx);
+    return err == ESP_OK ? delete_at(path, 0, callback, ctx, cancel_cb, cancel_ctx) : err;
 }
 
-static esp_err_t copy_file(const char *source, const char *target) {
+esp_err_t file_tree_delete(const char *path, file_tree_deleted_cb_t callback, void *ctx) {
+    return file_tree_delete_cancellable(path, callback, ctx, NULL, NULL);
+}
+
+static esp_err_t copy_file(const char *source, const char *target,
+                           file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
     unsigned char *buffer = tree_buffer(4096);
     if (!buffer) return ESP_ERR_NO_MEM;
     FILE *in = fopen(source, "rb");
@@ -129,6 +157,7 @@ static esp_err_t copy_file(const char *source, const char *target) {
     if (!out) { fclose(in); free(buffer); return ESP_FAIL; }
     esp_err_t err = ESP_OK;
     for (;;) {
+        if (cancel_cb && cancel_cb(cancel_ctx)) { err = ESP_ERR_NOT_FINISHED; break; }
         size_t n = fread(buffer, 1, 4096, in);
         if (n && fwrite(buffer, 1, n, out) != n) { err = ESP_FAIL; break; }
         if (n < 4096) { if (ferror(in)) err = ESP_FAIL; break; }
@@ -136,18 +165,20 @@ static esp_err_t copy_file(const char *source, const char *target) {
         vTaskDelay(1);
 #endif
     }
-    if (fclose(in)) err = ESP_FAIL;
-    if (fclose(out)) err = ESP_FAIL;
+    if (fclose(in) && err == ESP_OK) err = ESP_FAIL;
+    if (fclose(out) && err == ESP_OK) err = ESP_FAIL;
     free(buffer);
     if (err != ESP_OK) (void)unlink(target);
     return err;
 }
 
-static esp_err_t copy_at(const char *source, const char *target, unsigned depth) {
+static esp_err_t copy_at(const char *source, const char *target, unsigned depth,
+                         file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
+    if (cancel_cb && cancel_cb(cancel_ctx)) return ESP_ERR_NOT_FINISHED;
     if (depth > TREE_DEPTH_MAX) return ESP_ERR_INVALID_SIZE;
     struct stat st;
     if (tree_stat(source, &st)) return ESP_FAIL;
-    if (S_ISREG(st.st_mode)) return copy_file(source, target);
+    if (S_ISREG(st.st_mode)) return copy_file(source, target, cancel_cb, cancel_ctx);
     if (!S_ISDIR(st.st_mode)) return ESP_ERR_NOT_SUPPORTED;
     if (mkdir(target, 0775)) return ESP_FAIL;
     DIR *dir = opendir(source);
@@ -158,16 +189,17 @@ static esp_err_t copy_at(const char *source, const char *target, unsigned depth)
     esp_err_t err = ESP_OK;
     struct dirent *entry;
     while ((entry = readdir(dir))) {
+        if (cancel_cb && cancel_cb(cancel_ctx)) { err = ESP_ERR_NOT_FINISHED; break; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         if (!child_path(source, entry->d_name, from) || !child_path(target, entry->d_name, to)) {
             err = ESP_ERR_INVALID_SIZE; break;
         }
-        err = copy_at(from, to, depth + 1);
+        err = copy_at(from, to, depth + 1, cancel_cb, cancel_ctx);
         if (err != ESP_OK) break;
     }
     free(paths);
-    if (closedir(dir)) err = ESP_FAIL;
-    if (err != ESP_OK) (void)delete_at(target, depth, NULL, NULL);
+    if (closedir(dir) && err == ESP_OK) err = ESP_FAIL;
+    if (err != ESP_OK) (void)delete_at(target, depth, NULL, NULL, NULL, NULL);
     return err;
 }
 
@@ -187,14 +219,19 @@ static esp_err_t target_available(const char *source, const char *target) {
     return ESP_OK;
 }
 
-esp_err_t file_tree_copy(const char *source, const char *target, uint64_t free_bytes) {
+esp_err_t file_tree_copy_cancellable(const char *source, const char *target, uint64_t free_bytes,
+                                     file_tree_cancel_cb_t cancel_cb, void *cancel_ctx) {
     esp_err_t err = target_available(source, target);
     if (err != ESP_OK) return err;
-    file_tree_info_t info;
-    err = file_tree_inspect(source, &info);
+    file_tree_info_t info = {0};
+    err = inspect_at(source, 0, &info, cancel_cb, cancel_ctx);
     if (err != ESP_OK) return err;
     if (info.bytes > free_bytes) return ESP_ERR_INVALID_SIZE;
-    return copy_at(source, target, 0);
+    return copy_at(source, target, 0, cancel_cb, cancel_ctx);
+}
+
+esp_err_t file_tree_copy(const char *source, const char *target, uint64_t free_bytes) {
+    return file_tree_copy_cancellable(source, target, free_bytes, NULL, NULL);
 }
 
 esp_err_t file_tree_move(const char *source, const char *target) {

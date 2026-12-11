@@ -142,6 +142,8 @@ enum EpdDrawError update_display_text_turn(EpdiyHighlevelState*h,EpdRect a,e0470
 
 bool read_pico_sd_io_ready(void){return true;}
 esp_err_t read_pico_sd_start_space_refresh(void){return ESP_OK;}
+void read_pico_sd_cancel_space_refresh(void){}
+uint32_t read_pico_sd_generation(void){return 1;}
 esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t*cfg){(void)cfg;return ESP_ERR_NOT_SUPPORTED;}
 void read_pico_transfer_stop(void){}
 bool read_pico_transfer_try_stop_if_idle(void){return true;}

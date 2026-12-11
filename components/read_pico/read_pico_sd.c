@@ -38,7 +38,9 @@ static sdmmc_card_t* card;
 static int probe_state;
 static bool filesystem_unreadable;
 static bool space_busy;
+static bool space_cancel;
 static unsigned listing_readers;
+static uint32_t media_generation;
 static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool media_invalidated;
 static read_pico_sd_info_t cached_info;
@@ -63,6 +65,7 @@ static void observe_media_locked(bool present) {
     }
     cached_info.present = present;
     if (!present || media_invalidated) {
+        if (cached_info.mounted) ++media_generation;
         memset(&cached_info, 0, sizeof(cached_info));
         cached_info.present = present;
         cached_info.error = present ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
@@ -93,9 +96,11 @@ static void publish_info(const read_pico_sd_info_t* info) {
     bool present = false;
     esp_err_t detect_err = read_pico_sd_detect(&present);
     portENTER_CRITICAL(&state_lock);
+    bool was_mounted = cached_info.mounted;
     bool invalid_present = cached_info.present;
     cached_info = *info;
     if (info->mounted && info->error == ESP_OK) mounted_once = true;
+    if (was_mounted != info->mounted) ++media_generation;
     if (media_invalidated) cached_info.present = invalid_present;
     // 已经确认的拔卡失效不会被后续通信错误或探测成功覆盖。
     // A confirmed removal latch survives later detection faults and probe success.
@@ -105,7 +110,7 @@ static void publish_info(const read_pico_sd_info_t* info) {
     portEXIT_CRITICAL(&state_lock);
 }
 
-static esp_err_t fill_space(read_pico_sd_info_t *info) {
+static esp_err_t fill_space_vfs(read_pico_sd_info_t *info) {
     uint64_t total = 0, available = 0;
     esp_err_t err = esp_vfs_fat_info(SD_MOUNT_POINT, &total, &available);
     // 出错或损坏的计数不等于「卡已满」，也不能发生无符号减法下溢。
@@ -116,6 +121,148 @@ static esp_err_t fill_space(read_pico_sd_info_t *info) {
     info->filesystem_bytes = err == ESP_OK ? total : 0;
     info->free_bytes = err == ESP_OK ? available : 0;
     return err;
+}
+
+#ifdef FS_FAT32
+// 分片只读扫描 FAT32 空闲簇：每次只短持 ff_mutex 读一小批连续扇区并在锁外计数，
+// 避免 f_getfree() 长时间锁死整个 FatFs 卷而阻塞前台目录/书架/U盘，且可随时取消让路。
+// Chunked read-only FAT32 free-cluster scan: hold ff_mutex only per small multi-sector burst and
+// count outside the lock so f_getfree() never starves foreground file I/O or USB handoff.
+static esp_err_t fill_space_chunked_fat32(read_pico_sd_info_t *info, bool cancellable) {
+    if (!card || card->csd.sector_size != 512) return ESP_ERR_NOT_SUPPORTED;
+    BYTE drive = ff_diskio_get_pdrv_card(card);
+    if (drive == 0xff) return ESP_ERR_NOT_SUPPORTED;
+    char path[12];
+    snprintf(path, sizeof(path), "%u:", (unsigned)drive);
+    FF_DIR root;
+    if (f_opendir(&root, path) != FR_OK) return ESP_ERR_NOT_SUPPORTED;
+    FATFS *fs = root.obj.fs;
+    (void)f_closedir(&root);
+    if (!fs) return ESP_ERR_NOT_SUPPORTED;
+
+    uint32_t fatbase = 0, n_fatent = 0, fsize = 0, csize = 0, start_last = 0;
+    BYTE ldrv = 0;
+    bool eligible = false;
+#if FF_FS_REENTRANT
+    if (!ff_mutex_take(fs->ldrv)) return ESP_ERR_NOT_SUPPORTED;
+#endif
+    ldrv = fs->ldrv;
+    if (fs->fs_type == FS_FAT32 && fs->free_clst == UINT32_MAX &&
+        fs->n_fatent > 2u && fs->csize > 0u && fs->fsize > 0u
+#if FF_MAX_SS != FF_MIN_SS
+        && fs->ssize == 512u
+#endif
+    ) {
+        fatbase = (uint32_t)fs->fatbase;
+        n_fatent = (uint32_t)fs->n_fatent;
+        fsize = (uint32_t)fs->fsize;
+        csize = (uint32_t)fs->csize;
+        start_last = (uint32_t)fs->last_clst;
+        eligible = true;
+    }
+#if FF_FS_REENTRANT
+    ff_mutex_give(ldrv);
+#endif
+    if (!eligible) return ESP_ERR_NOT_SUPPORTED;
+
+    const uint32_t total_sectors = (n_fatent + 127u) / 128u;
+    if (!total_sectors || total_sectors > fsize) return ESP_ERR_NOT_SUPPORTED;
+
+    size_t chunk_sectors = 32u;
+    uint8_t *buf = heap_caps_malloc(chunk_sectors * 512u, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!buf) {
+        chunk_sectors = 8u;
+        buf = heap_caps_malloc(chunk_sectors * 512u, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    }
+    if (!buf) return ESP_ERR_NOT_SUPPORTED;
+
+    uint32_t free_clusters = 0;
+    esp_err_t err = ESP_OK;
+    for (uint32_t sec = 0; sec < total_sectors; ) {
+        portENTER_CRITICAL(&state_lock);
+        bool stop = (cancellable && space_cancel) || media_invalidated || suspended || !cached_info.mounted;
+        portEXIT_CRITICAL(&state_lock);
+        if (stop) { err = ESP_ERR_NOT_FINISHED; break; }
+
+        size_t n = (size_t)(total_sectors - sec);
+        if (n > chunk_sectors) n = chunk_sectors;
+
+#if FF_FS_REENTRANT
+        if (!ff_mutex_take(ldrv)) { err = ESP_ERR_TIMEOUT; break; }
+#endif
+        portENTER_CRITICAL(&state_lock);
+        bool valid_card = card != NULL && !media_invalidated && !suspended;
+        portEXIT_CRITICAL(&state_lock);
+        esp_err_t rerr = valid_card ? sdmmc_read_sectors(card, buf, (size_t)(fatbase + sec), n) : ESP_ERR_INVALID_STATE;
+#if FF_FS_REENTRANT
+        ff_mutex_give(ldrv);
+#endif
+        if (rerr != ESP_OK) { err = rerr; break; }
+
+        const uint32_t base_clst = sec * 128u;
+        uint32_t count = (uint32_t)(n * 128u);
+        if (base_clst + count > n_fatent) count = n_fatent - base_clst;
+        uint32_t idx = base_clst < 2u ? (2u - base_clst) : 0u;
+        const uint8_t *p = buf + idx * 4u;
+        for (; idx < count; ++idx, p += 4) {
+            uint32_t v = ((uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                          ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24)) & 0x0FFFFFFFu;
+            if (v == 0u) ++free_clusters;
+        }
+        sec += (uint32_t)n;
+        if (sec < total_sectors) vTaskDelay(1);
+    }
+    heap_caps_free(buf);
+    if (err != ESP_OK) return err;
+
+    const uint64_t cluster_bytes = (uint64_t)csize * 512ull;
+    const uint64_t total = (uint64_t)(n_fatent - 2u) * cluster_bytes;
+    const uint64_t available = (uint64_t)free_clusters * cluster_bytes;
+    if (!total || available > total || total > info->capacity_bytes) {
+        info->space_valid = false;
+        info->space_error = ESP_FAIL;
+        info->filesystem_bytes = 0;
+        info->free_bytes = 0;
+        return ESP_FAIL;
+    }
+#if FF_FS_REENTRANT
+    if (ff_mutex_take(ldrv)) {
+#endif
+        portENTER_CRITICAL(&state_lock);
+        bool still_valid = card != NULL && !media_invalidated && !suspended;
+        portEXIT_CRITICAL(&state_lock);
+        if (still_valid && fs->fs_type == FS_FAT32 &&
+            fs->free_clst == UINT32_MAX && (uint32_t)fs->last_clst == start_last) {
+            fs->free_clst = free_clusters;
+        }
+#if FF_FS_REENTRANT
+        ff_mutex_give(ldrv);
+    }
+#endif
+    info->space_valid = true;
+    info->space_error = ESP_OK;
+    info->filesystem_bytes = total;
+    info->free_bytes = available;
+    return ESP_OK;
+}
+#endif
+
+static esp_err_t fill_space(read_pico_sd_info_t *info, bool cancellable) {
+#ifdef FS_FAT32
+    esp_err_t fast = fill_space_chunked_fat32(info, cancellable);
+    if (fast != ESP_ERR_NOT_SUPPORTED) {
+        if (fast != ESP_OK && !(cancellable && fast == ESP_ERR_NOT_FINISHED)) {
+            info->space_valid = false;
+            info->space_error = fast;
+            info->filesystem_bytes = 0;
+            info->free_bytes = 0;
+        }
+        return fast;
+    }
+#else
+    (void)cancellable;
+#endif
+    return fill_space_vfs(info);
 }
 
 // FAT32 的 FSInfo 可能仍是电脑上旧的计数。每次挂载仅一次作废它，首轮统计只读扫描 FAT。
@@ -394,24 +541,41 @@ void read_pico_sd_end_listing(void) {
 
 static bool begin_operation(void) {
     portENTER_CRITICAL(&state_lock);
+    if (space_busy) space_cancel = true;
     bool ready = probe_state != 1 && !space_busy && !health_busy && !listing_readers;
     if (ready) probe_state = 1;
     portEXIT_CRITICAL(&state_lock);
     return ready;
 }
 
+void read_pico_sd_cancel_space_refresh(void) {
+    portENTER_CRITICAL(&state_lock);
+    if (space_busy) space_cancel = true;
+    portEXIT_CRITICAL(&state_lock);
+}
+
+uint32_t read_pico_sd_generation(void) {
+    portENTER_CRITICAL(&state_lock);
+    uint32_t gen = media_generation;
+    portEXIT_CRITICAL(&state_lock);
+    return gen;
+}
+
 static bool begin_space_refresh(void) {
     portENTER_CRITICAL(&state_lock);
     bool ready=probe_state!=1&&!space_busy&&!health_busy&&cached_info.mounted&&!media_invalidated;
-    if(ready)space_busy=true;
+    if(ready){space_busy=true;space_cancel=false;}
     portEXIT_CRITICAL(&state_lock);
     return ready;
 }
-static esp_err_t finish_space_refresh(void) {
+static esp_err_t finish_space_refresh(bool cancellable) {
     read_pico_sd_info_t info;
     esp_err_t err=read_pico_sd_get_info(&info);
-    if(err==ESP_OK&&info.mounted){err=fill_space(&info);publish_info(&info);}
-    portENTER_CRITICAL(&state_lock);space_busy=false;portEXIT_CRITICAL(&state_lock);
+    if(err==ESP_OK&&info.mounted){
+        err=fill_space(&info, cancellable);
+        if(!(cancellable && err==ESP_ERR_NOT_FINISHED)) publish_info(&info);
+    }
+    portENTER_CRITICAL(&state_lock);space_busy=false;space_cancel=false;portEXIT_CRITICAL(&state_lock);
     return err;
 }
 esp_err_t read_pico_sd_refresh_space(void) {
@@ -419,10 +583,10 @@ esp_err_t read_pico_sd_refresh_space(void) {
     esp_err_t err=read_pico_sd_get_info(&info);
     if(err!=ESP_OK||!info.mounted)return err!=ESP_OK?err:ESP_ERR_INVALID_STATE;
     if(!begin_space_refresh())return ESP_ERR_NOT_FINISHED;
-    return finish_space_refresh();
+    return finish_space_refresh(false);
 }
 static void space_task(void *arg) {
-    (void)arg;(void)finish_space_refresh();vTaskDelete(NULL);
+    (void)arg;(void)finish_space_refresh(true);vTaskDelete(NULL);
 }
 esp_err_t read_pico_sd_start_space_refresh(void) {
     read_pico_sd_info_t info;
@@ -554,6 +718,7 @@ esp_err_t read_pico_sd_format(void) {
     (void)read_pico_sd_get_info(&current);
     portENTER_CRITICAL(&state_lock);
     bool invalid = media_invalidated;
+    if (space_busy) space_cancel = true;
     bool busy = probe_state == 1 || space_busy || health_busy || listing_readers;
     if (!invalid && !busy) probe_state = 1;
     portEXIT_CRITICAL(&state_lock);
@@ -579,7 +744,7 @@ esp_err_t read_pico_sd_format(void) {
     read_pico_sd_info_t info = { 0 };
     fill_info(&info, err);
     if (err == ESP_OK) {
-        portENTER_CRITICAL(&state_lock); suspended = false; portEXIT_CRITICAL(&state_lock);
+        portENTER_CRITICAL(&state_lock); suspended = false; ++media_generation; portEXIT_CRITICAL(&state_lock);
         ensure_media_dirs();
         fill_info(&info, ESP_OK);
         ESP_LOGI(TAG, "formatted %s", info.name);

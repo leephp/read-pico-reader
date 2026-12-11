@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 
-ARCHIVE_VERSION = r"\d+\.\d+\.\d+(?:-rc\d+(?:-qdsx-v\d+\.\d+\.\d+)?)?"
+ARCHIVE_VERSION = r"(?:\d+\.\d+\.\d+(?:-rc\d+(?:-qdsx-v\d+\.\d+\.\d+)?)?|qdsx-v\d+\.\d+\.\d+)"
 
 
 EXPECTED = {
