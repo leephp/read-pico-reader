@@ -4,6 +4,7 @@
  */
 #ifdef ESP_PLATFORM
 #include "ui_locale_format.h"
+#include "clock_calibration.h"
 #endif
 #include "time_service.h"
 #include <stdatomic.h>
@@ -23,7 +24,7 @@
 #define CLOCK_OFFLINE_INTERVAL (6ULL * 3600)
 #define CLOCK_RETRY_US (5LL * 60 * 1000000)
 static atomic_bool s_running;
-static bool s_loaded,s_force_online,s_online_pending;
+static bool s_loaded,s_force_online,s_force_offline,s_online_pending;
 static uint64_t s_last_sync;
 static int64_t s_next_attempt_us = 15000000;
 
@@ -39,6 +40,9 @@ static void clock_worker(void *arg) {
 void app_time_service_request_online_sync(void){
     s_online_pending=true;
     if(!atomic_load(&s_running)){s_force_online=true;s_next_attempt_us=0;}
+}
+void app_time_service_request_offline_sync(void){
+    if(!atomic_load(&s_running))s_force_offline=true;
 }
 bool app_time_service_online_sync_pending(void){return s_online_pending;}
 
@@ -58,6 +62,9 @@ void app_time_service_poll(bool idle) {
         // 只有真实网络成功才持久化；普通重启/手动设时间不能伪装成网络校准。
         // Persist only a real network success; reboot/manual edits do not count as calibration.
         s_last_sync = received;
+#ifdef ESP_PLATFORM
+        app_clock_cal_on_ntp_sync(received);
+#endif
         (void)app_sync_time_to_pmu();
         nvs_handle_t handle;
         if (nvs_open("kiiko_clock", NVS_READWRITE, &handle) == ESP_OK) {
@@ -76,11 +83,11 @@ void app_time_service_poll(bool idle) {
     if (!online && status.state != READ_PICO_TRANSFER_STOPPED) return;
     time_t now = time(NULL);
     uint64_t interval = online ? CLOCK_ONLINE_INTERVAL : CLOCK_OFFLINE_INTERVAL;
-    if (!s_force_online&&now >= (time_t)s_last_sync && s_last_sync && (uint64_t)now - s_last_sync < interval) return;
+    if (!s_force_online&&!s_force_offline&&now >= (time_t)s_last_sync && s_last_sync && (uint64_t)now - s_last_sync < interval) return;
     s_next_attempt_us = monotonic + CLOCK_RETRY_US;
     if (!online) {
         char ssid[33]; bool configured = false;
-        if (read_pico_transfer_get_saved_wifi(ssid, &configured) != ESP_OK || !configured) return;
+        if (read_pico_transfer_get_saved_wifi(ssid, &configured) != ESP_OK || !configured) { s_force_offline = false; return; }
     }
     atomic_store(&s_running, true);
     // 仅对时期间保留任务栈；不创建常驻无线任务或页面缓存。
@@ -88,5 +95,5 @@ void app_time_service_poll(bool idle) {
     if (xTaskCreate(clock_worker, "rtc_sync", 6144, NULL, 1, NULL) != pdPASS) {
         atomic_store(&s_running, false);
         ESP_LOGW("clock", "background calibration deferred: no task memory");
-    }else s_force_online=false;
+    }else {s_force_online=false;s_force_offline=false;}
 }

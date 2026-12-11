@@ -926,6 +926,12 @@ void app_loop_run(const app_loop_config_t* config) {
             last_network_poll_ms = ctx.now_ms;
             read_pico_transfer_service_poll();
             poll_wifi_idle();
+            {
+                read_pico_transfer_status_t net_st = {0};
+                read_pico_transfer_get_status(&net_st);
+                read_pico_pmu_set_load_hint(1U << 0, net_st.state != READ_PICO_TRANSFER_STOPPED);
+                read_pico_pmu_set_load_hint(1U << 1, ble_pt_connected());
+            }
             app_time_service_poll(!touch.touched &&
                 (ctx.now_ms-last_input_ms>=10000||(current->setup_flow&&app_time_service_online_sync_pending())) &&
                 !current->holds_pmu && !usb_storage_active() && !pico_online_busy() && !ble_pt_connected());

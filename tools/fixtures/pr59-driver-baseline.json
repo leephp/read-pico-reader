@@ -201,9 +201,8 @@
       "reason": "76765d3: Pico reader settle and scan-time input capture."
     },
     "main/sleep.c": {
-      "sha256": "ca234d3ec1d4c66ada968a7f4e6261a0c0c698e082ca7c12c9efb79b6308582d",
-      "reason": "2026-11-22: align the pin with existing committed Pico baseline af6ad4f (2026-11-21 USB serial resume after successful light sleep). main/sleep.c is byte-identical to that commit; no sleep/driver change in the optimization work.",
-      "previous_sha256": "93a585a371ec6358be1a2d4250854603ecfcef5d5e400155f2cb3852cb45a523"
+      "sha256": "95f2d2ac61c97b54ba191106b59726975097a850d9da5341cc9d936fda7be80b",
+      "reason": "2026-12-11: Persist clock drift anchor and battery gauge state in app_sync_time_to_pmu before power-down/sleep/restart."
     },
     "cmake/board.cmake": {
       "sha256": "acd0e4712239905cc3d66b0191de3da1e86eb7742692ed19434fe072b2b2bd7b",
@@ -314,12 +313,12 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
     },
     "components/read_pico_pmu/include/read_pico_pmu.h": {
-      "sha256": "1148867ba194bf7a0087c2530081605cbd287fddf349b5205919a728d9727e16",
-      "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
+      "sha256": "cb25c6f3da6da102a6aa4a9e831d24ce63ca22d5a2ba6b4bef8987e67e4ce78e",
+      "reason": "2026-12-11: Declare read_pico_pmu_set_load_hint and read_pico_pmu_seed_soc for host battery gauge accuracy."
     },
     "components/read_pico_pmu/read_pico_pmu.c": {
-      "sha256": "e7147711ce1e0d9c0d6630568c14d396e337dddc17f2be191ec5b3f8274d078c",
-      "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
+      "sha256": "25d48c7ae2efdd74ae99aefa515e0813ef076e0f35819c3ff8636806a63b3638",
+      "reason": "2026-12-11: Route refresh_core display SOC through pico_soc_gauge_update and implement load-hint / boot-seed helpers."
     },
     "components/sc7a20h/include/sc7a20h.h": {
       "sha256": "bc2ee75cac5747d1bebfc88f66b875ffcafb103ecd4daaa990e776e5b7e2aaf0",
@@ -356,6 +355,14 @@
     "components/read_pico/read_pico_sd.c": {
       "sha256": "90305b6e6c05666e5f9a3802d436b61a605337a8798ef5933f9ac5cbcd07ce0a",
       "reason": "2026-12-11 F1-1: Add cancellable chunked FAT32 free-cluster accounting with per-chunk FatFs mutex release and monotonic mount generation."
+    },
+    "components/read_pico_pmu/include/pico_soc_filter.h": {
+      "sha256": "995b31020443f107d43b2cc1f207405a4ba58b687b70b89ffefe168ee5a8e43b",
+      "reason": "2026-12-11: Extend host SOC estimator with OCV curve, load-sag suppression, charging voltage tracking and boot seed API."
+    },
+    "components/read_pico_pmu/pico_soc_filter.c": {
+      "sha256": "a2464c3fe84fbffc30c35b0f63a16715e3fbaa495f4344c9f391ed7ecb1ed12d",
+      "reason": "2026-12-11: Implement load-aware OCV battery gauge, charging progress estimator and full-range smoothing while retaining legacy API."
     }
   },
   "source_archive": "s31-final-2026-11-21"

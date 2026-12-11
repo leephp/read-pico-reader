@@ -56,6 +56,8 @@ kiiko_board_sources(kiiko_selected_sources "${CMAKE_CURRENT_LIST_DIR}" "app_main
         "display_reader_waveform.c"
         "sleep.c"
         "time_service.c"
+        "clock_calibration.c"
+        "battery_gauge.c"
         "lock_pin.c"
         "lock_pin_flow.c"
         "lock_screen.c"
@@ -173,7 +175,7 @@ endif()
     # Cold paths (settings, OTA, lock screen, wallpaper, factory pages, cover index) compile for size;
     # layout and glyph paths keep PERF.
     foreach(source IN LISTS kiiko_selected_sources)
-        if(source MATCHES "(^|/)(settings|lock_screen|factory_reset|ota_(update|online|release)|ui/ui_(wallpaper|avatar|home_widget|home_clock|online_fonts)|apps/(app_(device_settings|files|transfer|onboarding|dashboard|cloud_sync|image)|file_search|usb_storage)|factory/(pmu_selftest|vcom_setup)|book/(book_added|book_weread_cover|book_lock_collage|book_history_backup|book_index_cache|book_title))[.]c$")
+        if(source MATCHES "(^|/)(settings|lock_screen|factory_reset|clock_calibration|battery_gauge|ota_(update|online|release)|ui/ui_(wallpaper|avatar|home_widget|home_clock|online_fonts)|apps/(app_(device_settings|files|transfer|onboarding|dashboard|cloud_sync|image)|file_search|usb_storage)|factory/(pmu_selftest|vcom_setup)|book/(book_added|book_weread_cover|book_lock_collage|book_history_backup|book_index_cache|book_title))[.]c$")
             set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS "-Os")
         endif()
     endforeach()

@@ -20,6 +20,8 @@
 #include "app_loop.h"
 #include "app_content_open.h"
 #include "boot_state.h"
+#include "clock_calibration.h"
+#include "battery_gauge.h"
 #include "setup_state.h"
 extern const app_desc_t app_onboarding;
 #include "lock_screen.h"
@@ -158,7 +160,14 @@ void app_main(void) {
     read_pico_handle_t hw;
     if (read_pico_init(&hw) != ESP_OK) return;
     rp_boot_mark("hw");
-    if (hw.pmu_ready) restore_time_from_pmu();
+    if (hw.pmu_ready) {
+        struct timeval pre_tv = {0};
+        const bool had_valid_s3_rtc = gettimeofday(&pre_tv, NULL) == 0 &&
+            pre_tv.tv_sec >= 1704067200 && pre_tv.tv_sec <= 4102444799U;
+        restore_time_from_pmu();
+        (void)app_clock_cal_on_boot(!had_valid_s3_rtc);
+        app_battery_gauge_restore();
+    }
     const bool vcom_ok = resolve_vcom_at_boot();
     rp_boot_mark("vcom");
     pmu_selftest_bind(hw.sensor);

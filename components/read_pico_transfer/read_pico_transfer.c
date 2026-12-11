@@ -1369,6 +1369,9 @@ static esp_err_t clock_handler(httpd_req_t *req) {
     struct timeval tv = {.tv_sec = (time_t)epoch->valuedouble};
     cJSON_Delete(json);
     if (settimeofday(&tv, NULL)) return respond_error(req, 500);
+    portENTER_CRITICAL(&s_lock);
+    s_time_pending_utc = (uint32_t)tv.tv_sec;
+    portEXIT_CRITICAL(&s_lock);
     return wifi_response(req, "200 OK", "{\"ok\":true}");
 }
 static esp_err_t titles_handler(httpd_req_t *req) {

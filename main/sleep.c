@@ -35,6 +35,8 @@
 #include "book_cover_jobs.h"
 
 #include "sleep.h"
+#include "clock_calibration.h"
+#include "battery_gauge.h"
 #include "apps/usb_storage.h"
 #include "boot_state.h"
 #include "lock_pin.h"
@@ -601,11 +603,13 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
 }
 
 esp_err_t app_sync_time_to_pmu(void) {
+    app_battery_gauge_save();
     time_t now = time(NULL);
     if (now < 946684800 || now > 4102444799U) {
         ESP_LOGW(TAG, "skip PMU time sync: system clock invalid");
         return ESP_ERR_INVALID_STATE;
     }
+    app_clock_cal_before_sleep((uint64_t)now);
     uint32_t seconds = (uint32_t)now;
     uint8_t payload[4] = {
         (uint8_t)(seconds & 0xff),

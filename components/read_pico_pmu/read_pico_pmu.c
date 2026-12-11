@@ -722,7 +722,7 @@ static esp_err_t refresh_core(bool full) {
         // 与状态栏使用同一个有效充电位；状态枚举滞后不能冻结高段上升。
         // Use the same valid charging bit as the header; a lagging state enum must not freeze upper-SOC increases.
         bool charging=use_quick?(s_snap.qb_flags&4)!=0:(s_snap.flags&PMU_STATUS_CHARGING_ACTIVE)!=0;
-        s_snap.display_soc_permille=pico_soc_filter_update(&s_soc_filter,raw,use_quick?s_snap.qb_mv:s_snap.battery_mv,
+        s_snap.display_soc_permille=pico_soc_gauge_update(&s_soc_filter,raw,use_quick?s_snap.qb_mv:s_snap.battery_mv,
             charging||charge==PMU_CHARGE_FULL_INFERRED,charge==PMU_CHARGE_FULL_INFERRED,
             s_snap.status_ok&&(s_snap.flags&(PMU_STATUS_BATTERY_LOW|PMU_STATUS_BATTERY_CRITICAL)),(uint32_t)(esp_timer_get_time()/1000));
     }
@@ -736,6 +736,19 @@ esp_err_t read_pico_pmu_refresh(void) {
 
 esp_err_t read_pico_pmu_poll(void) {
     return refresh_core(false);
+}
+
+void read_pico_pmu_set_load_hint(uint32_t mask, bool active) {
+    if (active) s_soc_filter.load_mask |= mask;
+    else s_soc_filter.load_mask &= ~mask;
+}
+
+void read_pico_pmu_seed_soc(uint16_t soc_permille, uint16_t mv, bool powered) {
+    if (soc_permille > 1000) return;
+    pico_soc_gauge_seed(&s_soc_filter, soc_permille, mv, powered,
+                        (uint32_t)(esp_timer_get_time() / 1000));
+    s_snap.display_soc_valid = true;
+    s_snap.display_soc_permille = soc_permille;
 }
 
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico_pmu_config_t* config) {

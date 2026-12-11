@@ -167,6 +167,12 @@ esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico
 esp_err_t read_pico_pmu_deinit(void);
 bool read_pico_pmu_ready(void);
 const pmu_snapshot_t* read_pico_pmu_get(void);
+/// 通知主机侧电量估算器当前重负载状态（WiFi/BLE 射频活动），抑制压降导致的误掉电。
+/// Report active heavy-load hints (WiFi/BLE radio) to suppress IR-sag battery dips.
+void read_pico_pmu_set_load_hint(uint32_t mask, bool active);
+/// 开机从持久化/空载电压注入初始电量估算状态，同步更新当前快照显示值。
+/// Seed the host SOC estimator at boot and immediately reflect it in the active snapshot.
+void read_pico_pmu_seed_soc(uint16_t soc_permille, uint16_t mv, bool powered);
 /// 锁屏消费过的短按序号，仅作提示；不能据此解锁。/ Locked short-input serial for hints only, never an unlock signal.
 uint32_t read_pico_pmu_lock_key_serial(void);
 

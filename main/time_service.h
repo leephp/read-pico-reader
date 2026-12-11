@@ -12,3 +12,7 @@ void app_time_service_request_online_sync(void);
 /// 请求/交接未完成时允许引导缩短界面空闲等待，其余资源门禁保持。
 /// Let setup shorten UI-idle admission while a request/handoff is pending; preserve resource guards.
 bool app_time_service_online_sync_pending(void);
+
+/// 长深睡唤醒或尚未学到 PMU 频偏时请求空闲后尽早短连已存 WiFi 校时。
+/// Request an early idle offline sync after long deep sleep or before PMU drift is learned.
+void app_time_service_request_offline_sync(void);
