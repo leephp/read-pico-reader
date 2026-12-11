@@ -304,7 +304,7 @@ int cst836u_int_level(cst836u_handle_t h) {
 // Reports are low pulses; latch the falling edge and notify the idle main-loop task to wake immediately.
 static volatile bool s_irq_pending;
 static TaskHandle_t volatile s_irq_waiter;
-static void IRAM_ATTR cst836u_irq_isr(void* arg) {
+static void cst836u_irq_isr(void* arg) {
     (void)arg;
     s_irq_pending = true;
     TaskHandle_t waiter = s_irq_waiter;

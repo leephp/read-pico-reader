@@ -226,7 +226,7 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21. Normalize trailing blank lines."
     },
     "components/cst836u/cst836u.c": {
-      "sha256": "6d997da6810f35dbf43f61945f9a34f307f7d124417a25c477927635e4ae44a5",
+      "sha256": "aa1b90918d1e42ec0c20463cd0e899d4eb7e82d20457e619094e22945cabca9b",
       "reason": "2026-12-11 P3-2: Add optional FreeRTOS task notification waiter to CST836U falling-edge ISR for adaptive idle app_loop wake."
     },
     "components/cst836u/include/cst836u.h": {
