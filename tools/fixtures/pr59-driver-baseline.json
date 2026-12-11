@@ -214,8 +214,8 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
     },
     "components/ble_page_turner/src/ble_page_turner.c": {
-      "sha256": "fddf4201cc7e3747982112cdeb8522b524484a768e5984b8149cbcb0f2003aff",
-      "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
+      "sha256": "f30cdcb6f9860498956d8c25b431398aa08bea7b7ceb194a9c4e3c125ba0a7f0",
+      "reason": "2026-12-11 P1-1: Cache BLE boot_tries/why in RAM so 5ms ble_pt_sync loop avoids steady/backoff/lockout NVS polling."
     },
     "components/continuous_du/include/continuous_du.h": {
       "sha256": "f9d4e2cb86f09d53d0a8b4a01eafd07382c6b379746df9ed218375a27c3da6bd",
@@ -226,12 +226,12 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21. Normalize trailing blank lines."
     },
     "components/cst836u/cst836u.c": {
-      "sha256": "f839fdca941a7caeb29ec7dc9c1c1a94a078addafdd8cee83c83f29b966dda0d",
-      "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
+      "sha256": "6d997da6810f35dbf43f61945f9a34f307f7d124417a25c477927635e4ae44a5",
+      "reason": "2026-12-11 P3-2: Add optional FreeRTOS task notification waiter to CST836U falling-edge ISR for adaptive idle app_loop wake."
     },
     "components/cst836u/include/cst836u.h": {
-      "sha256": "ccc0d1d413f9ed688cbec977cc4cac121ed1e384e852ca97285423eea02b7f64",
-      "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
+      "sha256": "e9838d8fb975d2f55d5364efad6b943007a85acee568d1ccca6517234475bcb2",
+      "reason": "2026-12-11 P3-2: Declare cst836u_irq_set_waiter for adaptive idle app_loop IRQ wake."
     },
     "components/e0470_epaper_waveform/CMakeLists.txt": {
       "sha256": "3b1f09072ebc84fcfc5b6b1f0f6f63fe438a67d7aadf216d6701b06a5ca00963",

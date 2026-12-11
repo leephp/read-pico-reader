@@ -1704,22 +1704,38 @@ bool ble_pt_running(void) { return s_running; }
 /* ---- 启动策略 / Start policy ---- */
 
 // 连续失败计数落在 NVS：硬崩（panic 重启）时计数已经先写下去了，所以死循环能被自锁打断。
+// 内存中镜像缓存一份，避免主循环每 5ms 轮询时反复 nvs_open。
 // The consecutive-failure count lives in NVS: it is written before the risky call, so a hard
-// crash still leaves the evidence that breaks the loop.
+// crash still leaves the evidence that breaks the loop. Mirror it in RAM so the 5 ms main loop
+// never polls NVS on every tick.
+static bool s_boot_tries_loaded;
+static uint8_t s_boot_tries_cached;
+static bool s_why_loaded;
+static bool s_why_present;
+static char s_why_cached[120];
+
 static uint8_t boot_tries_load(void) {
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS_BLE_STATE, NVS_READONLY, &h) != ESP_OK) return 0;
+    if (s_boot_tries_loaded) return s_boot_tries_cached;
     uint8_t tries = 0;
-    nvs_get_u8(h, "tries", &tries);
-    nvs_close(h);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS_BLE_STATE, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "tries", &tries);
+        nvs_close(h);
+    }
+    s_boot_tries_cached = tries;
+    s_boot_tries_loaded = true;
     return tries;
 }
 
 static void boot_tries_store(uint8_t tries) {
+    if (s_boot_tries_loaded && s_boot_tries_cached == tries) return;
     nvs_handle_t h;
     if (nvs_open(NVS_NS_BLE_STATE, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, "tries", tries);
-    nvs_commit(h);
+    const esp_err_t err = nvs_set_u8(h, "tries", tries);
+    if (err == ESP_OK && nvs_commit(h) == ESP_OK) {
+        s_boot_tries_cached = tries;
+        s_boot_tries_loaded = true;
+    }
     nvs_close(h);
 }
 
@@ -1728,23 +1744,44 @@ static void boot_tries_store(uint8_t tries) {
 // The failure reason is persisted too. Kept only in RAM it is gone after a reboot, leaving the
 // self-lock showing "failed 3 times" with no cause, which blocks the user and explains nothing.
 static void why_store(const char *why) {
+    const bool has = why && why[0];
+    if (s_why_loaded && s_why_present == has &&
+        (!has || !strncmp(s_why_cached, why, sizeof(s_why_cached) - 1))) {
+        return;
+    }
     nvs_handle_t h;
     if (nvs_open(NVS_NS_BLE_STATE, NVS_READWRITE, &h) != ESP_OK) return;
-    if (why && why[0]) nvs_set_str(h, "why", why);
-    else nvs_erase_key(h, "why");
-    nvs_commit(h);
+    esp_err_t err = has ? nvs_set_str(h, "why", why) : nvs_erase_key(h, "why");
+    if (!has && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK && nvs_commit(h) == ESP_OK) {
+        s_why_loaded = true;
+        s_why_present = has;
+        if (has) snprintf(s_why_cached, sizeof(s_why_cached), "%s", why);
+        else s_why_cached[0] = 0;
+    }
     nvs_close(h);
 }
 
 static bool why_load(char *out, size_t cap) {
     if (!out || !cap) return false;
-    out[0] = 0;
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS_BLE_STATE, NVS_READONLY, &h) != ESP_OK) return false;
-    size_t len = cap;
-    const bool ok = nvs_get_str(h, "why", out, &len) == ESP_OK && out[0];
-    nvs_close(h);
-    return ok;
+    if (!s_why_loaded) {
+        s_why_cached[0] = 0;
+        s_why_present = false;
+        nvs_handle_t h;
+        if (nvs_open(NVS_NS_BLE_STATE, NVS_READONLY, &h) == ESP_OK) {
+            size_t len = sizeof(s_why_cached);
+            s_why_present = nvs_get_str(h, "why", s_why_cached, &len) == ESP_OK && s_why_cached[0];
+            if (!s_why_present) s_why_cached[0] = 0;
+            nvs_close(h);
+        }
+        s_why_loaded = true;
+    }
+    if (!s_why_present) {
+        out[0] = 0;
+        return false;
+    }
+    snprintf(out, cap, "%s", s_why_cached);
+    return out[0] != 0;
 }
 
 // wanted 要稳定这么久才照做。/ The requested value must hold this long before acting on it.

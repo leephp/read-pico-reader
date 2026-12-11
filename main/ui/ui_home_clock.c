@@ -13,6 +13,10 @@
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include "miniz.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #define TAU 6.28318530718f
 typedef struct {uint8_t *fb;EpdRect bounds,clip;bool binary;unsigned phase,trail_start,trail_steps;ui_home_clock_style_t style;bool preview;} clock_canvas_t;
 typedef struct {EpdRect bounds,clip;int year,month,day,hour,minute,rotation;bool binary,valid,english;unsigned age;ui_home_clock_style_t style;bool preview;} clock_base_key_t;
@@ -115,8 +119,29 @@ static void pixel(clock_canvas_t *c,int x,int y,float gray,float alpha){
     float old=gray_at(c->fb,x,y);uint8_t g=lroundf(clamp(old+(gray-old)*fminf(1,alpha),0,255));
     epd_draw_pixel(x,y,c->binary?ui_image_dither_acrylic_bw(g,x,y):ui_image_dither_gray(g,x,y),c->fb);
 }
-static bool row_decode(unsigned style,unsigned y,uint8_t row[135]){
-    const uint8_t *p=clock_pixels[style]+clock_offsets[style][y],*end=clock_pixels[style]+clock_offsets[style][y+1];
+static uint8_t *clock_inflate_psram(const uint8_t *src, size_t src_len, size_t raw_len) {
+    if (!src || !src_len || !raw_len) return NULL;
+#ifdef ESP_PLATFORM
+    tinfl_decompressor *inf = heap_caps_malloc(sizeof(*inf), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *out = heap_caps_malloc(raw_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    tinfl_decompressor *inf = malloc(sizeof(*inf));
+    uint8_t *out = malloc(raw_len);
+#endif
+    if (!inf || !out) { free(inf); free(out); return NULL; }
+    tinfl_init(inf);
+    size_t in_n = src_len, out_n = raw_len;
+    tinfl_status st = tinfl_decompress(inf, src, &in_n, out, out, &out_n,
+        TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    free(inf);
+    if (st != TINFL_STATUS_DONE || out_n != raw_len || in_n != src_len) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+static bool row_decode(const uint8_t *pixels,unsigned style,unsigned y,uint8_t row[135]){
+    const uint8_t *p=pixels+clock_offsets[style][y],*end=pixels+clock_offsets[style][y+1];
     unsigned n=0;
     while(p<end&&n<135){unsigned flag=*p++,len=(flag&127)+1;if(len>135-n)return false;
         if(flag&128){if(p==end)return false;memset(row+n,*p++,len);}
@@ -126,17 +151,20 @@ static bool row_decode(unsigned style,unsigned y,uint8_t row[135]){
 }
 static void background(clock_canvas_t *c,unsigned style){
     epd_fill_rect(c->clip,255,c->fb);
+    uint8_t *pixels=clock_inflate_psram(clock_pixels_z[style],clock_pixels_z_len[style],clock_pixels_raw_len[style]);
+    if(!pixels)return;
     EpdRect image={(int)floorf(cx(c,42)),(int)floorf(cy(c,663)),(int)ceilf(270*c->bounds.width/320.f),(int)ceilf(270*c->bounds.height/350.f)};
     EpdRect part=intersect(c->clip,image);uint8_t row[135];int previous=-1;
     for(int y=part.y;y<part.y+part.height;++y){
         int sy=clamp((y+.5f-c->bounds.y)*350/c->bounds.height+640-663,0,269);
-        if(sy!=previous){if(!row_decode(style,sy,row))return;previous=sy;}
+        if(sy!=previous){if(!row_decode(pixels,style,sy,row)){free(pixels);return;}previous=sy;}
         for(int x=part.x;x<part.x+part.width;++x){
             int sx=clamp((x+.5f-c->bounds.x)*320/c->bounds.width+24-42,0,269);
             uint8_t g=((row[sx/2]>>((sx&1)*4))&15)*17;
             epd_draw_pixel(x,y,c->binary?ui_image_dither_acrylic_bw(g,x,y):g,c->fb);
         }
     }
+    free(pixels);
 }
 static void polygon(clock_canvas_t *c,const float *xs,const float *ys,int count,float gray,bool outlined){
     float xx[32],yy[32],xmin=10000,xmax=-10000,ymin=10000,ymax=-10000;
@@ -185,19 +213,22 @@ static float art_x(unsigned style,float x){return clock_new_transform[style][1]+
 static float art_y(unsigned style,float y){return clock_new_transform[style][2]+clock_new_transform[style][0]*y;}
 static void new_background(clock_canvas_t *c,unsigned style){
     uint8_t row[160];int previous=-1;epd_fill_rect(c->clip,255,c->fb);
+    uint8_t *pixels=clock_inflate_psram(clock_new_pixels_z[style],clock_new_pixels_z_len[style],clock_new_pixels_raw_len[style]);
+    if(!pixels)return;
     for(int y=c->clip.y;y<c->clip.y+c->clip.height;++y){
         unsigned sy=(y-c->bounds.y)*350/c->bounds.height;if(sy>=350)continue;
         if((int)sy!=previous){
-            const uint8_t *p=clock_new_pixels[style]+clock_new_offsets[style][sy],*end=clock_new_pixels[style]+clock_new_offsets[style][sy+1];unsigned n=0;
-            while(p<end&&n<160){unsigned flag=*p++,len=(flag&127)+1;if(len>160-n)return;
-                if(flag&128){if(p==end)return;memset(row+n,*p++,len);}else{if((unsigned)(end-p)<len)return;memcpy(row+n,p,len);p+=len;}n+=len;
-            }if(n!=160||p!=end)return;previous=sy;
+            const uint8_t *p=pixels+clock_new_offsets[style][sy],*end=pixels+clock_new_offsets[style][sy+1];unsigned n=0;
+            while(p<end&&n<160){unsigned flag=*p++,len=(flag&127)+1;if(len>160-n){free(pixels);return;}
+                if(flag&128){if(p==end){free(pixels);return;}memset(row+n,*p++,len);}else{if((unsigned)(end-p)<len){free(pixels);return;}memcpy(row+n,p,len);p+=len;}n+=len;
+            }if(n!=160||p!=end){free(pixels);return;}previous=sy;
         }
         for(int x=c->clip.x;x<c->clip.x+c->clip.width;++x){
             unsigned sx=(x-c->bounds.x)*320/c->bounds.width;if(sx>=320)continue;uint8_t g=((row[sx/2]>>((sx&1)*4))&15)*17;
             epd_draw_pixel(x,y,c->binary?ui_image_dither_acrylic_bw(g,x,y):g,c->fb);
         }
     }
+    free(pixels);
 }
 static void art_disc(clock_canvas_t *c,unsigned style,float x,float y,float radius,float gray,float edge){disc(c,art_x(style,x),art_y(style,y),radius*clock_new_transform[style][0],gray,edge);}
 static void art_ellipse(clock_canvas_t *c,unsigned style,float x,float y,float rx,float ry,float gray,float edge){

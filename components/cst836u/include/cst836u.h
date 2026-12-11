@@ -106,6 +106,9 @@ int cst836u_int_level(cst836u_handle_t h);
 /// 取走下降沿中断标志：真有上报才返回 true，读完清标志。
 /// / Take the falling-edge flag: true when a report actually arrived; clears it.
 bool cst836u_irq_pending(cst836u_handle_t h);
+/// 注册接收触摸中断唤醒通知的任务句柄（传入 TaskHandle_t，NULL 取消）。
+/// / Register a FreeRTOS TaskHandle_t to wake from the touch falling-edge ISR (NULL to clear).
+void cst836u_irq_set_waiter(cst836u_handle_t h, void* task_handle);
 gpio_num_t cst836u_int_gpio(cst836u_handle_t h);
 
 const char* cst836u_mode_name(cst836u_mode_t mode);

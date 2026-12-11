@@ -342,3 +342,91 @@ with tempfile.TemporaryDirectory(prefix='pico-ble-test-') as directory:
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined',
                     '-I'+str(work),'-I'+str(ROOT/'components/ble_page_turner/include'),'-I'+str(ROOT/'components/ble_page_turner/src'),str(work/'test.c'),'-o',str(work/'test')],check=True)
     subprocess.run([str(work/'test')],check=True)
+
+    # 验证 ble_pt_sync 内存镜像缓存：稳态/退避/自锁轮询不触发 NVS 读取。
+    # Verify ble_pt_sync RAM cache: steady, backoff and lockout ticks do not poll NVS.
+    sync_unit = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+typedef int esp_err_t;
+enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_INVALID_STATE = 0x103, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
+static const char *esp_err_to_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : "ESP_FAIL"; }
+#define ESP_LOGW(...) ((void)0)
+#define TAG "ble"
+#define NVS_NS_BLE_STATE "rp_blestate"
+#define NVS_READONLY 0
+#define NVS_READWRITE 1
+#define BLE_PT_STABLE_MS 10000
+#define BLE_PT_MAX_BOOT_TRIES 3
+#define BLE_PT_RETRY_BACKOFF_MS 5000
+#define BLE_PT_WANT_DEBOUNCE_MS 2000
+typedef int nvs_handle_t;
+static int g_nvs_opens;
+static uint8_t g_nvs_tries;
+static bool g_nvs_has_why;
+static char g_nvs_why[120];
+static esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h) {
+    assert(!strcmp(ns, NVS_NS_BLE_STATE)); (void)mode; ++g_nvs_opens; *h = 1; return ESP_OK;
+}
+static esp_err_t nvs_get_u8(nvs_handle_t h, const char *k, uint8_t *v) { (void)h; assert(!strcmp(k, "tries")); *v = g_nvs_tries; return ESP_OK; }
+static esp_err_t nvs_set_u8(nvs_handle_t h, const char *k, uint8_t v) { (void)h; assert(!strcmp(k, "tries")); g_nvs_tries = v; return ESP_OK; }
+static esp_err_t nvs_get_str(nvs_handle_t h, const char *k, char *out, size_t *len) {
+    (void)h; assert(!strcmp(k, "why"));
+    if (!g_nvs_has_why) return ESP_ERR_NVS_NOT_FOUND;
+    snprintf(out, *len, "%s", g_nvs_why); *len = strlen(out) + 1; return ESP_OK;
+}
+static esp_err_t nvs_set_str(nvs_handle_t h, const char *k, const char *v) {
+    (void)h; assert(!strcmp(k, "why")); snprintf(g_nvs_why, sizeof(g_nvs_why), "%s", v); g_nvs_has_why = true; return ESP_OK;
+}
+static esp_err_t nvs_erase_key(nvs_handle_t h, const char *k) {
+    (void)h; assert(!strcmp(k, "why")); if (!g_nvs_has_why) return ESP_ERR_NVS_NOT_FOUND;
+    g_nvs_has_why = false; g_nvs_why[0] = 0; return ESP_OK;
+}
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+static atomic_uint s_network_users;
+static atomic_bool s_running, s_recent_requested;
+static uint32_t s_stable_since, s_retry_after_ms;
+static char s_start_failure[160], s_failure[128];
+static int64_t g_now_us = 10000000;
+static int64_t esp_timer_get_time(void) { return g_now_us; }
+static esp_err_t g_start_err = ESP_OK;
+static esp_err_t ble_pt_start(void) { if (g_start_err == ESP_OK) s_running = true; return g_start_err; }
+static esp_err_t ble_pt_stop(uint32_t ms) { (void)ms; s_running = false; s_stable_since = 0; return ESP_OK; }
+static bool s_boot_tries_loaded, s_why_loaded, s_why_present;
+static uint8_t s_boot_tries_cached;
+static char s_why_cached[120];
+''' + '\n'.join(function(BLE, name) for name in ('boot_tries_load', 'boot_tries_store', 'why_store', 'why_load', 'ble_pt_sync', 'ble_pt_reset_failure')) + r'''
+int main(void) {
+    ble_pt_sync(true);
+    assert(s_running && g_nvs_tries == 1 && g_nvs_opens == 3);
+    g_now_us += 2500000; ble_pt_sync(true);
+    assert(g_nvs_opens == 3);
+    g_now_us += (int64_t)BLE_PT_STABLE_MS * 1000 + 50000; ble_pt_sync(true);
+    assert(g_nvs_tries == 0 && g_nvs_opens == 4);
+    for (int i = 0; i < 500; ++i) { g_now_us += 5000; ble_pt_sync(true); }
+    assert(g_nvs_opens == 4);
+    ble_pt_stop(0); g_start_err = ESP_FAIL;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        g_now_us += 6000000; ble_pt_sync(true);
+        int opens_now = g_nvs_opens;
+        for (int i = 0; i < 200; ++i) { g_now_us += 5000; ble_pt_sync(true); }
+        assert(g_nvs_opens == opens_now);
+    }
+    int opens_locked = g_nvs_opens;
+    for (int i = 0; i < 500; ++i) { g_now_us += 1000000; ble_pt_sync(true); }
+    assert(g_nvs_opens == opens_locked && strstr(s_start_failure, "启动失败 3 次"));
+    ble_pt_reset_failure();
+    assert(g_nvs_tries == 0 && !g_nvs_has_why);
+    puts("PASS: ble_pt_sync NVS cache avoids steady/backoff/lockout polling");
+    return 0;
+}
+'''
+    (work/'sync_test.c').write_text(sync_unit)
+    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                    str(work/'sync_test.c'),'-o',str(work/'sync_test')],check=True)
+    subprocess.run([str(work/'sync_test')],check=True)

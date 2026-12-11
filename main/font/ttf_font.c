@@ -54,7 +54,11 @@ static void ttf_free(void* ptr, void* userdata) {
 #define STBTT_malloc(x, u) ttf_malloc((x), (u))
 #define STBTT_free(x, u) ttf_free((x), (u))
 #define STBTT_assert(x) do { if (!(x)) ESP_LOGE("ttf", "assert %s", #x); } while (0)
+// 完整固件与模拟器共享单份 stb_truetype 实现，避免 ui_font.c 重复编译进 Flash。
+// Full firmware and simulator share one stb_truetype implementation so ui_font.c does not duplicate it in flash.
+#ifndef KIIKO_SHARED_STBTT
 #define STBTT_STATIC
+#endif
 #define STB_TRUETYPE_IMPLEMENTATION
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -121,6 +125,7 @@ typedef struct glyph_entry {
     int16_t left;
     int16_t top;
     int16_t advance_x;
+    uint8_t arena_idx;
     uint8_t* bitmap;
     size_t bitmap_bytes;
     struct glyph_entry* hash_next;
@@ -1802,14 +1807,70 @@ static void lru_touch(glyph_entry_t* entry) {
     if (lru_tail == NULL) lru_tail = entry;
 }
 
-// 字形缓存的总预算。TTF_CACHE_LIMIT 原来是每槽的，多槽之后那是 4 × 512 KB，而字体字节、
-// loca 和字形表本身已经吃掉好几 MB；抽干 PSRAM 的症状不是文字出问题，而是插图解码拿不到
-// 连续内存——翻几页之后图片就没了。所以这里按所有槽合起来算。
-// One budget for all glyph caches. TTF_CACHE_LIMIT used to be per slot, which across four slots
-// is 4 x 512 KB, on top of the face bytes, loca and the outline tables. Draining PSRAM does not
-// show up as broken text but as illustration decoding that cannot get a contiguous block:
-// images disappear after a few page turns. So the budget is now shared.
+// 字形缓存池：按 32KB 块懒分配（共 10 块 = 320KB），块内顺序切分 entry+bitmap，满时整块按最久未用复用，
+// 稳态翻页零小块 PSRAM malloc/free，避免碎片挤压大图解码连续块；描边复用单份暂存缓冲。
+// Chunked glyph arena: lazily allocate up to 10 x 32 KB PSRAM blocks (= 320 KB), bump-allocating
+// entry+bitmap contiguously and recycling the oldest chunk on overflow for zero steady-state
+// small-block fragmentation; stroke adjustment reuses a single scratch buffer.
+#define TTF_ARENA_BLOCK_BYTES (32u * 1024u)
+#define TTF_ARENA_BLOCKS (TTF_CACHE_LIMIT / TTF_ARENA_BLOCK_BYTES)
+#define TTF_ARENA_HEAP 0xFFu
+
+typedef struct {
+    uint8_t* base;
+    size_t used;
+    uint8_t slot_plus1; ///< 0 表示空闲，1..TTF_FONT_SLOTS 为所属槽下标+1 / 0=free, else slot index + 1
+    uint32_t age;
+} ttf_arena_t;
+
+static ttf_arena_t s_arenas[TTF_ARENA_BLOCKS];
+static uint32_t s_arena_clock;
+static uint8_t* s_stroke_scratch;
+static size_t s_stroke_scratch_cap;
 static size_t s_cache_total;
+
+static void stroke_scratch_free(void) {
+    if (s_stroke_scratch != NULL) {
+        heap_caps_free(s_stroke_scratch);
+        s_stroke_scratch = NULL;
+        s_stroke_scratch_cap = 0;
+    }
+}
+
+static uint8_t* stroke_scratch_ensure(size_t bytes) {
+    if (bytes <= s_stroke_scratch_cap && s_stroke_scratch != NULL) return s_stroke_scratch;
+    uint8_t* next = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (next == NULL) return NULL;
+    heap_caps_free(s_stroke_scratch);
+    s_stroke_scratch = next;
+    s_stroke_scratch_cap = bytes;
+    return s_stroke_scratch;
+}
+
+static void arena_unlink_chunk(unsigned idx) {
+    ttf_arena_t* a = &s_arenas[idx];
+    if (!a->slot_plus1) return;
+    ttf_slot_t* owner = &s_slots[a->slot_plus1 - 1];
+    for (unsigned i = 0; i < TTF_CACHE_BUCKETS; i++) {
+        glyph_entry_t** link = &owner->f_cache_buckets[i];
+        while (*link != NULL) {
+            glyph_entry_t* e = *link;
+            if (e->arena_idx == idx) {
+                *link = e->hash_next;
+                const size_t sz = e->bitmap_bytes + sizeof(*e);
+                if (owner->f_cache_bytes >= sz) owner->f_cache_bytes -= sz;
+                else owner->f_cache_bytes = 0;
+                if (s_cache_total >= sz) s_cache_total -= sz;
+                else s_cache_total = 0;
+            } else {
+                link = &e->hash_next;
+            }
+        }
+    }
+    a->used = 0;
+    a->slot_plus1 = 0;
+    a->age = 0;
+}
 
 static void cache_reset(void) {
     size_t n = 0;
@@ -1818,16 +1879,36 @@ static void cache_reset(void) {
         cache_buckets[i] = NULL;
         while (entry != NULL) {
             glyph_entry_t* next = entry->hash_next;
-            heap_caps_free(entry->bitmap);
-            heap_caps_free(entry);
+            if (entry->arena_idx == TTF_ARENA_HEAP) heap_caps_free(entry);
             entry = next;
             n++;
         }
     }
     lru_head = NULL;
     lru_tail = NULL;
-    s_cache_total -= cache_bytes;
+    for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+        if (s_arenas[k].slot_plus1 == (uint8_t)(s_cur_index + 1)) {
+            heap_caps_free(s_arenas[k].base);
+            s_arenas[k].base = NULL;
+            s_arenas[k].used = 0;
+            s_arenas[k].slot_plus1 = 0;
+            s_arenas[k].age = 0;
+        }
+    }
+    stroke_scratch_free();
+    if (s_cache_total >= cache_bytes) s_cache_total -= cache_bytes;
+    else s_cache_total = 0;
     cache_bytes = 0;
+    if (s_cache_total == 0) {
+        for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+            if (s_arenas[k].base != NULL && !s_arenas[k].slot_plus1) {
+                heap_caps_free(s_arenas[k].base);
+                s_arenas[k].base = NULL;
+                s_arenas[k].used = 0;
+                s_arenas[k].age = 0;
+            }
+        }
+    }
     if (n > 0) {
         ESP_LOGI(TAG, "glyph cache dropped %u entries", (unsigned)n);
     }
@@ -1864,17 +1945,102 @@ static void cache_evict_one(void) {
         slot = &(*slot)->hash_next;
     }
 
-    cache_bytes -= victim->bitmap_bytes + sizeof(*victim);
-    s_cache_total -= victim->bitmap_bytes + sizeof(*victim);
-    heap_caps_free(victim->bitmap);
-    heap_caps_free(victim);
+    const size_t sz = victim->bitmap_bytes + sizeof(*victim);
+    if (cache_bytes >= sz) cache_bytes -= sz;
+    else cache_bytes = 0;
+    if (s_cache_total >= sz) s_cache_total -= sz;
+    else s_cache_total = 0;
+    if (victim->arena_idx == TTF_ARENA_HEAP) heap_caps_free(victim);
 }
 
 static void cache_reserve(size_t extra) {
     while (lru_tail != NULL && s_cache_total + extra > TTF_CACHE_LIMIT) {
         cache_evict_one();
     }
+    while (s_cache_total + extra > TTF_CACHE_LIMIT) {
+        int victim = -1;
+        for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+            if (!s_arenas[k].slot_plus1) continue;
+            if (victim < 0 || s_arenas[k].age < s_arenas[victim].age) victim = (int)k;
+        }
+        if (victim < 0) break;
+        arena_unlink_chunk((unsigned)victim);
+    }
     if (s_cache_total + extra > TTF_CACHE_LIMIT) cache_clear_all();
+}
+
+static glyph_entry_t* arena_alloc_entry(size_t bitmap_bytes) {
+    const size_t entry_sz = (sizeof(glyph_entry_t) + 7u) & ~(size_t)7u;
+    const size_t total = (entry_sz + bitmap_bytes + 7u) & ~(size_t)7u;
+    if (total > TTF_ARENA_BLOCK_BYTES) {
+        cache_reserve(bitmap_bytes + sizeof(glyph_entry_t));
+        uint8_t* raw = heap_caps_malloc(entry_sz + bitmap_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (raw == NULL) return NULL;
+        glyph_entry_t* entry = (glyph_entry_t*)raw;
+        memset(entry, 0, sizeof(*entry));
+        entry->arena_idx = TTF_ARENA_HEAP;
+        entry->bitmap = bitmap_bytes ? raw + entry_sz : NULL;
+        return entry;
+    }
+
+    const uint8_t want_slot = (uint8_t)(s_cur_index + 1);
+    int chosen = -1;
+    // 1) 优先复用当前槽还有剩余空间的最新块。/ 1) Prefer this slot's most recent block with room.
+    for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+        ttf_arena_t* a = &s_arenas[k];
+        if (a->base != NULL && a->slot_plus1 == want_slot &&
+            TTF_ARENA_BLOCK_BYTES - a->used >= total) {
+            if (chosen < 0 || a->age > s_arenas[chosen].age) chosen = (int)k;
+        }
+    }
+    // 2) 其次复用已分配的空闲块（零 malloc）。/ 2) Reuse an already-allocated unassigned block (zero malloc).
+    if (chosen < 0) {
+        for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+            if (s_arenas[k].base != NULL && !s_arenas[k].slot_plus1) {
+                chosen = (int)k;
+                s_arenas[k].used = 0;
+                s_arenas[k].slot_plus1 = want_slot;
+                break;
+            }
+        }
+    }
+    // 3) 其次懒分配一块新的 32KB 块。/ 3) Lazily allocate a new 32 KB block if budget allows.
+    if (chosen < 0) {
+        for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+            if (s_arenas[k].base == NULL) {
+                uint8_t* mem = heap_caps_malloc(TTF_ARENA_BLOCK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (mem != NULL) {
+                    s_arenas[k].base = mem;
+                    s_arenas[k].used = 0;
+                    s_arenas[k].slot_plus1 = want_slot;
+                    chosen = (int)k;
+                }
+                break;
+            }
+        }
+    }
+    // 4) 所有块已用完或堆吃紧时，原地回收最久未用的已分配块（零 malloc/free）。
+    // 4) Recycle the least-recently-used allocated chunk in place (zero malloc/free).
+    if (chosen < 0) {
+        for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+            if (s_arenas[k].base == NULL) continue;
+            if (chosen < 0 || s_arenas[k].age < s_arenas[chosen].age) chosen = (int)k;
+        }
+        if (chosen < 0) return NULL;
+        arena_unlink_chunk((unsigned)chosen);
+        s_arenas[chosen].used = 0;
+        s_arenas[chosen].slot_plus1 = want_slot;
+    }
+
+    ttf_arena_t* a = &s_arenas[chosen];
+    uint8_t* ptr = a->base + a->used;
+    a->used += total;
+    a->age = ++s_arena_clock;
+    glyph_entry_t* entry = (glyph_entry_t*)ptr;
+    memset(entry, 0, sizeof(*entry));
+    entry->arena_idx = (uint8_t)chosen;
+    entry->bitmap = bitmap_bytes ? ptr + entry_sz : NULL;
+    return entry;
 }
 
 static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
@@ -1882,7 +2048,8 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
     for (glyph_entry_t* entry = cache_buckets[bucket]; entry != NULL; entry = entry->hash_next) {
         if (entry->codepoint == codepoint && entry->size == (uint8_t)size
             && entry->weight == (uint16_t)current_weight && entry->stroke == s_stroke_adjust) {
-            lru_touch(entry);
+            if (entry->arena_idx < TTF_ARENA_BLOCKS) s_arenas[entry->arena_idx].age = ++s_arena_clock;
+            else lru_touch(entry);
             return entry;
         }
     }
@@ -1951,45 +2118,38 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     if (height < 0) height = 0;
 
     if (width > 1024 || height > 1024 || (size_t)width * height > TTF_CACHE_LIMIT / 2) return NULL;
-    size_t bitmap_bytes = (size_t)width * (size_t)height;
-    cache_reserve(bitmap_bytes + sizeof(glyph_entry_t));
+    size_t raw_bytes = (size_t)width * (size_t)height;
+    const int pad = (raw_bytes && s_stroke_adjust)
+        ? (((s_stroke_adjust < 0 ? -s_stroke_adjust : s_stroke_adjust) + 15) / 16) : 0;
+    const int out_w = width + 2 * pad;
+    const int out_h = height + 2 * pad;
+    size_t bitmap_bytes = (size_t)out_w * (size_t)out_h;
+    if (out_w > 1024 || out_h > 1024 || bitmap_bytes > TTF_CACHE_LIMIT / 2) return NULL;
 
-    glyph_entry_t* entry = heap_caps_calloc(
-        1, sizeof(*entry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
-    );
-    if (entry == NULL) return NULL;
-
-    if (bitmap_bytes > 0) {
-        entry->bitmap = heap_caps_malloc(
-            bitmap_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
-        );
-        if (entry->bitmap == NULL) {
-            heap_caps_free(entry);
-            return NULL;
-        }
-        if (supplemental) {
-            ttf_cover_lut_init();
-            ui_hanzi_aa_raster(extra,pixel_height,x0,y0,width,height,entry->bitmap,s_cover);
-        } else stbtt_MakeGlyphBitmap(
-            raster_font, entry->bitmap, width, height, width, scale, scale, gid
-        );
+    uint8_t* raster_dst = NULL;
+    if (pad) {
+        raster_dst = stroke_scratch_ensure(raw_bytes);
+        if (raster_dst == NULL) return NULL;
     }
 
-    if (bitmap_bytes && s_stroke_adjust) {
-        int pad=((s_stroke_adjust<0?-s_stroke_adjust:s_stroke_adjust)+15)/16;
-        size_t adjusted_bytes = (size_t)(width + 2*pad) * (height + 2*pad);
-        uint8_t *adjusted = heap_caps_malloc(adjusted_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!adjusted) {
-            heap_caps_free(entry->bitmap);
-            heap_caps_free(entry);
-            return NULL;
+    glyph_entry_t* entry = arena_alloc_entry(bitmap_bytes);
+    if (entry == NULL) return NULL;
+
+    if (raw_bytes > 0) {
+        uint8_t* target = pad ? raster_dst : entry->bitmap;
+        if (supplemental) {
+            ttf_cover_lut_init();
+            ui_hanzi_aa_raster(extra, pixel_height, x0, y0, width, height, target, s_cover);
+        } else stbtt_MakeGlyphBitmap(
+            raster_font, target, width, height, width, scale, scale, gid
+        );
+        if (pad) {
+            ttf_stroke_filter_fine(entry->bitmap, target, width, height, pixel_height, s_stroke_adjust);
+            width = out_w;
+            height = out_h;
+            x0 -= pad;
+            y0 -= pad;
         }
-        ttf_stroke_filter_fine(adjusted, entry->bitmap, width, height, pixel_height, s_stroke_adjust);
-        heap_caps_free(entry->bitmap);
-        entry->bitmap = adjusted;
-        width += 2*pad; height += 2*pad; x0 -= pad; y0 -= pad;
-        bitmap_bytes = adjusted_bytes;
-        cache_reserve(bitmap_bytes + sizeof(*entry));
     }
     int advance = 0;
     int lsb = 0;
@@ -2003,7 +2163,7 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     entry->height = (int16_t)height;
     entry->left = (int16_t)x0;
     entry->top = (int16_t)(-y0);
-    entry->advance_x = supplemental ? (int16_t)reader_missing_advance(codepoint,pixel_height) : (int16_t)lroundf(advance * scale);
+    entry->advance_x = supplemental ? (int16_t)reader_missing_advance(codepoint, pixel_height) : (int16_t)lroundf(advance * scale);
     entry->bitmap_bytes = bitmap_bytes;
 
     unsigned bucket = cache_bucket(codepoint, pixel_height);
@@ -2011,7 +2171,7 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     cache_buckets[bucket] = entry;
     cache_bytes += bitmap_bytes + sizeof(*entry);
     s_cache_total += bitmap_bytes + sizeof(*entry);
-    lru_touch(entry);
+    if (entry->arena_idx == TTF_ARENA_HEAP) lru_touch(entry);
     return entry;
 }
 
@@ -2474,6 +2634,16 @@ size_t ttf_font_cache_clear_all(void) {
         packed_weight = -1;
         io_reset();
     }
+    for (unsigned k = 0; k < TTF_ARENA_BLOCKS; k++) {
+        if (s_arenas[k].base != NULL) {
+            heap_caps_free(s_arenas[k].base);
+            s_arenas[k].base = NULL;
+            s_arenas[k].used = 0;
+            s_arenas[k].slot_plus1 = 0;
+            s_arenas[k].age = 0;
+        }
+    }
+    stroke_scratch_free();
     s_cur_index = keep;
     s_cur = &s_slots[keep];
     return freed;

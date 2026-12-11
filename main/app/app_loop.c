@@ -98,9 +98,11 @@
 
 #define TAG "app_loop"
 
-// 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
-// Touch reports far faster than the panel; idle this long per loop.
+// 触摸芯片报点率远高于屏幕，交互期 5ms 轮询；完全空闲时放宽至 30ms 并由触摸中断即时唤醒。
+// Touch reports far faster than the panel: poll every 5 ms while active, stretch to 30 ms when fully idle and wake immediately on touch IRQ.
 #define LOOP_TICK_MS 5
+#define LOOP_IDLE_TICK_MS 30
+#define LOOP_IDLE_GRACE_MS 400
 // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 750
@@ -852,6 +854,9 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
 
     last_font_retry_ms = esp_timer_get_time()/1000;
+#ifdef ESP_PLATFORM
+    cst836u_irq_set_waiter(config->tp, xTaskGetCurrentTaskHandle());
+#endif
     while (true) {
         unsigned requested_cover_policy = (unsigned)app_settings_main_refresh_mode() | ((unsigned)app_settings_system_contrast() << 8);
         if (requested_cover_policy != cover_policy) {
@@ -1394,8 +1399,10 @@ void app_loop_run(const app_loop_config_t* config) {
         const bool page_exposed = !power_dialog_open && !s_quick.open && !quick_input_owned &&
             !menu_open && !ctx.request_app && !ctx.request_menu && !ctx.request_return;
         if (current == &app_book) app_book_ticket_sample(ctx.now_ms, page_exposed);
+        bool tick_active = false;
         if (page_exposed && !reader_capture_pending() && !ui_click_feedback_active() && current->on_tick != NULL) {
             app_redraw_t redraw = current->on_tick(&ctx);
+            tick_active = redraw != APP_REDRAW_NONE;
             if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) held_key = -1;
             present_page(&ctx, current, &gesture, redraw);
         }
@@ -1552,8 +1559,22 @@ void app_loop_run(const app_loop_config_t* config) {
             else if(ui_click_feedback_nav_tick(ctx.fb,esp_timer_get_time()/1000,&click_area))
                 click_present(&ctx,current,click_area);
         }
-        // 连续列表相位期间缩短等待；每次仍读触摸，并给其他任务让出一个调度周期。
-        // Reduce waits during continuous list phases; poll touch each time and yield one scheduling tick.
+        // 交互期/动画/封面后台期间维持 5ms 节拍；完全空闲时等触摸 IRQ 通知（最多 30ms），降 6× 空闲唤醒。
+        // Keep 5 ms pacing during interaction, animations or cover loading; wait on touch IRQ (up to 30 ms) when fully idle.
+#ifdef ESP_PLATFORM
+        const bool loop_idle = !touch.touched && !was_touched && held_key < 0 &&
+            !tick_active && !ui_click_feedback_active() && !ui_click_feedback_nav_pending() &&
+            !reader_capture_pending() && !ctx.request_app && !ctx.request_menu &&
+            !ctx.request_return && deferred_book == NULL && book_cover_jobs_idle() &&
+            ctx.now_ms - last_input_ms >= LOOP_IDLE_GRACE_MS;
+        if (loop_idle) {
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(LOOP_IDLE_TICK_MS));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+        }
+#else
+        (void)tick_active;
         vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+#endif
     }
 }

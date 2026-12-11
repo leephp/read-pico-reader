@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#ifdef ESP_PLATFORM
+#include "esp_rom_crc.h"
+#endif
 #include "miniz.h"
 
 #define PSRAM (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -76,11 +79,32 @@ static bool extras_valid(zip_reader_t* z, uint32_t pos, uint16_t len, bool local
 }
 
 static uint32_t zip_crc_update(uint32_t crc, const uint8_t* data, size_t len) {
-    while (len--) {
-        crc ^= *data++;
-        for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ (UINT32_C(0xedb88320) & (0U - (crc & 1U)));
+    if (!len) return crc;
+#ifdef ESP_PLATFORM
+    // ESP-IDF ROM 的 esp_rom_crc32_le 内部对初值与结果各取一次反；零 Flash 开销。
+    // ESP-IDF ROM esp_rom_crc32_le inverts both input and output internally; zero flash cost.
+    while (len) {
+        const uint32_t chunk = len > UINT32_MAX ? UINT32_MAX : (uint32_t)len;
+        crc = ~esp_rom_crc32_le(~crc, data, chunk);
+        data += chunk;
+        len -= chunk;
     }
     return crc;
+#else
+    // 宿主/模拟器按字节查表，避免逐位 8 次循环。/ Host/simulator byte table replaces 8-bit loop.
+    static uint32_t table[256];
+    static bool ready;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256U; ++i) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (UINT32_C(0xedb88320) & (0U - (c & 1U)));
+            table[i] = c;
+        }
+        ready = true;
+    }
+    while (len--) crc = (crc >> 8) ^ table[(crc ^ *data++) & 0xffU];
+    return crc;
+#endif
 }
 
 static bool trailing_whitespace(const uint8_t* data, size_t len) {

@@ -19,8 +19,12 @@
 #include <string.h>
 #include "esp_heap_caps.h"
 
+// 开启 KIIKO_SHARED_STBTT 时复用 ttf_font.c 中的单份实现；独立宿主单测仍自包含编译。
+// Reuse the single implementation in ttf_font.c when KIIKO_SHARED_STBTT is set; standalone host tests stay self-contained.
+#ifndef KIIKO_SHARED_STBTT
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
+#endif
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb_truetype.h"

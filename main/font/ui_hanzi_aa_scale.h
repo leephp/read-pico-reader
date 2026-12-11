@@ -52,12 +52,87 @@ static inline uint8_t hanzi_aa_edge(unsigned alpha,int px,int center){
 static inline void ui_hanzi_aa_raster(const uint8_t*r,int px,int x0,int y0,
                                     int width,int height,uint8_t*out,const uint8_t cover[256]){
  uint16_t histogram[256]={0};
+ if(px>24&&px<=160&&width>0&&height>0&&r[2]<=24&&r[3]<=24){
+  // 预解包 24×24 源字形并将行列四点插值拆分为可分离两遍，避免逐像素重复算三次权重与除法。
+  // Unpack the 24x24 source once and separate the 4-tap cubic filter by row/column to avoid per-pixel weight/division recomputation.
+  const int ox=(int8_t)r[0],oy=(int8_t)r[1],sw=r[2],sh=r[3];
+  uint32_t area=0,edge=0;
+  {
+   uint8_t src[24*24];
+   for(int sy=0;sy<sh;++sy){
+    for(int sx=0;sx<sw;++sx){
+     unsigned a=hanzi_aa_sample(r,sx,sy);
+     src[sy*24+sx]=(uint8_t)a;
+     area+=a;edge+=cover[a];
+    }
+   }
+   enum { AA_TILE = 48 };
+   int16_t ix_tile[AA_TILE];
+   float wx_tile[AA_TILE][4];
+   float row_s[24];
+   for(int x_base=0;x_base<width;x_base+=AA_TILE){
+    int tile_w=width-x_base;
+    if(tile_w>AA_TILE)tile_w=AA_TILE;
+    for(int tx=0;tx<tile_w;++tx){
+     int sx=hanzi_floor((2*(x0+x_base+tx)+1)*24*256,2*px)-ox*256-128;
+     int ix=hanzi_floor(sx,256);
+     ix_tile[tx]=(int16_t)ix;
+     hanzi_cubic_weights((unsigned)(sx-ix*256),wx_tile[tx]);
+    }
+    for(int y=0;y<height;++y){
+     int sy=hanzi_floor((2*(y0+y)+1)*24*256,2*px)-oy*256-128;
+     int iy=hanzi_floor(sy,256);
+     float wy[4];
+     hanzi_cubic_weights((unsigned)(sy-iy*256),wy);
+     for(int sx=0;sx<sw;++sx){
+      float v=0.f;
+      for(int yy=0;yy<4;++yy){
+       int ry=iy+yy-1;
+       if((unsigned)ry<(unsigned)sh)v+=(float)src[ry*24+sx]*wy[yy];
+      }
+      row_s[sx]=v;
+     }
+     uint8_t *dst=out+(size_t)y*width+x_base;
+     for(int tx=0;tx<tile_w;++tx){
+      float sum=0.f;
+      int bx=(int)ix_tile[tx]-1;
+      for(int xx=0;xx<4;++xx){
+       int rx=bx+xx;
+       if((unsigned)rx<(unsigned)sw)sum+=row_s[rx]*wx_tile[tx][xx];
+      }
+      int coverage=(int)(sum+.5f);
+      uint8_t a=(uint8_t)(coverage<0?0:coverage>255?255:coverage);
+      dst[tx]=a;++histogram[a];
+     }
+    }
+   }
+  }
+  // 面积随字号平方变化，灰边的附加墨量随周长变化；避免将密集字一律加粗。
+  // Area scales quadratically and extra AA ink with perimeter, avoiding blanket thickening of dense glyphs.
+  uint64_t total=(uint64_t)area*px*px;
+  if(edge>=area)total+=(uint64_t)(edge-area)*px*24;
+  else total-=(uint64_t)(area-edge)*px*24;
+  uint32_t target=(uint32_t)((total+288)/576);
+  uint8_t nz_a[255];
+  uint16_t nz_c[255];
+  unsigned nz_n=0;
+  for(unsigned a=1;a<256;++a)if(histogram[a]){nz_a[nz_n]=(uint8_t)a;nz_c[nz_n]=histogram[a];++nz_n;}
+  int low=0,high=255*256;
+  for(int pass=0;pass<16&&low<high;++pass){
+   int center=(low+high)/2;uint32_t ink=0;
+   for(unsigned i=0;i<nz_n;++i)ink+=(uint32_t)nz_c[i]*cover[hanzi_aa_edge(nz_a[i],px,center)];
+   if(ink>target)low=center+1;else high=center;
+  }
+  int center=(low+high)/2;
+  uint8_t lut[256];
+  for(unsigned a=0;a<256;++a)lut[a]=hanzi_aa_edge(a,px,center);
+  for(int i=0;i<width*height;++i)out[i]=lut[out[i]];
+  return;
+ }
  for(int y=0;y<height;++y)for(int x=0;x<width;++x){
   uint8_t a=ui_hanzi_aa_sample_scaled(r,px,x0+x,y0+y);out[y*width+x]=a;++histogram[a];
  }
  if(px<=24)return;
- // 面积随字号平方变化，灰边的附加墨量随周长变化；避免将密集字一律加粗。
- // Area scales quadratically and extra AA ink with perimeter, avoiding blanket thickening of dense glyphs.
  uint32_t area=0,edge=0;
  for(int y=0;y<r[3];++y)for(int x=0;x<r[2];++x){
   unsigned a=hanzi_aa_sample(r,x,y);area+=a;edge+=cover[a];

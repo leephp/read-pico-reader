@@ -135,12 +135,11 @@ kiiko_board_sources(kiiko_selected_sources "${CMAKE_CURRENT_LIST_DIR}" "app_main
         "font/ui_hanzi.c"
         "factory/pmu_selftest.c"
         "factory/vcom_setup.c")
-# 设置页几乎全是文字与命中测试，Pico 的应用分区又贴着上限，因此只给这一页按体积编译。
-# The settings page is nearly all text and hit-tests, and the Pico app partition sits at its ceiling,
-# so only this page is compiled for size.
+# 仅对冷路径按体积编译；book_epub/book_layout/zip_reader/html_text/gbk 已借由共享 stb_truetype 与表盘压缩腾出空间，恢复 PERF(-O2)。
+# Compile only cold paths for size; shared stb_truetype and compressed clock assets freed flash room so reader hot paths return to PERF(-O2).
 if(NOT CMAKE_SCRIPT_MODE_FILE)
 foreach(kiiko_source IN LISTS kiiko_selected_sources)
-    if(kiiko_source MATCHES "(app_device_settings|book_epub|book_layout|book_store|book_source|book_txt|zip_reader|html_text|gbk|app_files)\\.c$")
+    if(kiiko_source MATCHES "(app_device_settings|book_store|book_source|book_txt|app_files)\\.c$")
         set_source_files_properties("${kiiko_source}" PROPERTIES COMPILE_OPTIONS "-Os")
     endif()
 endforeach()
@@ -183,4 +182,4 @@ endif()
         target_compile_definitions(${COMPONENT_LIB} PRIVATE KIIKO_PICO_MAIN_CLEAN=1)
     endif()
 
-target_compile_definitions(${COMPONENT_LIB} PRIVATE KIIKO_UI_LOCALIZATION=1)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE KIIKO_UI_LOCALIZATION=1 KIIKO_SHARED_STBTT=1)

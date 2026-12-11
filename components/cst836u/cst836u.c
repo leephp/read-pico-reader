@@ -171,6 +171,10 @@ esp_err_t cst836u_init(i2c_master_bus_handle_t bus_handle, const cst836u_config_
 
 esp_err_t cst836u_deinit(cst836u_handle_t h) {
     if (h == NULL) return ESP_OK;
+    cst836u_irq_set_waiter(h, NULL);
+    if (gpio_ok(h->int_gpio)) {
+        gpio_isr_handler_remove(h->int_gpio);
+    }
     if (h->dev) {
         i2c_master_bus_rm_device(h->dev);
     }
@@ -296,17 +300,29 @@ int cst836u_int_level(cst836u_handle_t h) {
     return gpio_get_level(h->int_gpio);
 }
 
-// 触摸上报是低脉冲：只能靠下降沿记下来，读电平会漏。/ Reports are low pulses; latch the falling edge.
+// 触摸上报是低脉冲：只能靠下降沿记下来，读电平会漏；同时通知空闲等待中的主循环任务立即醒来。
+// Reports are low pulses; latch the falling edge and notify the idle main-loop task to wake immediately.
 static volatile bool s_irq_pending;
-static void cst836u_irq_isr(void* arg) {
+static TaskHandle_t volatile s_irq_waiter;
+static void IRAM_ATTR cst836u_irq_isr(void* arg) {
     (void)arg;
     s_irq_pending = true;
+    TaskHandle_t waiter = s_irq_waiter;
+    if (waiter != NULL) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(waiter, &woken);
+        if (woken) portYIELD_FROM_ISR();
+    }
 }
 bool cst836u_irq_pending(cst836u_handle_t h) {
     (void)h;
     const bool pending = s_irq_pending;
     s_irq_pending = false;
     return pending;
+}
+void cst836u_irq_set_waiter(cst836u_handle_t h, void* task_handle) {
+    (void)h;
+    s_irq_waiter = (TaskHandle_t)task_handle;
 }
 
 gpio_num_t cst836u_int_gpio(cst836u_handle_t h) {

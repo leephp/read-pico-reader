@@ -475,8 +475,7 @@ void app_settings_record_pin_lock(uint32_t unix_seconds) {
     // 时钟无效不记录，判定端安全回落要密码。/ An invalid clock records nothing; the check falls back to the PIN.
     if (unix_seconds < 1704067200) return;
     if (unix_seconds == s_pin_locked_at) return;
-    s_pin_locked_at = unix_seconds;
-    nvs_put_u32(NVS_KEY_PIN_LOCK_AT, unix_seconds);
+    if (nvs_put_u32(NVS_KEY_PIN_LOCK_AT, unix_seconds)) s_pin_locked_at = unix_seconds;
 }
 
 app_home_component_t app_settings_home_component(void) { return s_home_component; }
@@ -492,12 +491,14 @@ static esp_err_t home_preference_save(const char *key, uint8_t value) {
 }
 esp_err_t app_settings_set_home_component(app_home_component_t component) {
     if ((unsigned)component >= APP_HOME_COMPONENT_COUNT || component == 3) return ESP_ERR_INVALID_ARG;
+    if (component == s_home_component) return ESP_OK;
     esp_err_t err = home_preference_save(NVS_KEY_HOME_COMPONENT, component);
     if (err == ESP_OK) s_home_component = component;
     return err;
 }
 esp_err_t app_settings_set_home_goal_minutes(uint8_t minutes) {
     if (minutes < 5 || minutes > 180 || minutes % 5) return ESP_ERR_INVALID_ARG;
+    if (minutes == s_home_goal_minutes) return ESP_OK;
     esp_err_t err = home_preference_save(NVS_KEY_HOME_GOAL, minutes);
     if (err == ESP_OK) s_home_goal_minutes = minutes;
     return err;
@@ -536,17 +537,20 @@ static bool nvs_put_str(const char *key, const char *value) {
 const char *app_settings_device_name(void) { return s_device_name; }
 void app_settings_set_device_name(const char *name) {
     if (!name || !name[0] || strnlen(name, sizeof(s_device_name)) >= sizeof(s_device_name)) return;
+    if (!strcmp(s_device_name, name)) return;
     if (nvs_put_str(NVS_KEY_DEVICE_NAME, name)) strlcpy(s_device_name, name, sizeof(s_device_name));
 }
 const char *app_settings_avatar_path(void) { return s_avatar; }
 void app_settings_set_avatar_path(const char *path) {
     if (!path || (path[0] && strncmp(path, "/sdcard/", 8)) ||
         strnlen(path, sizeof(s_avatar)) >= sizeof(s_avatar)) return;
+    if (!strcmp(s_avatar, path)) return;
     if (nvs_put_str(NVS_KEY_AVATAR, path)) strlcpy(s_avatar, path, sizeof(s_avatar));
 }
 const char *app_settings_status_signature(void) { return s_status_signature; }
 void app_settings_set_status_signature(const char *signature) {
     if (!signature || strnlen(signature, sizeof(s_status_signature)) >= sizeof(s_status_signature)) return;
+    if (!strcmp(s_status_signature, signature)) return;
     if (nvs_put_str(NVS_KEY_STATUS_SIGNATURE, signature))
         strlcpy(s_status_signature, signature, sizeof(s_status_signature));
 }
@@ -559,6 +563,7 @@ const char* app_settings_system_font_path(void) { return s_system_font; }
 void app_settings_set_system_font_path(const char* path) {
     if(!path)path="";
     if(strnlen(path,sizeof(s_system_font))>=sizeof(s_system_font))return;
+    if(!strcmp(s_system_font,path))return;
     if(nvs_put_str(NVS_KEY_SYS_FONT,path))strlcpy(s_system_font,path,sizeof(s_system_font));
 }
 
@@ -587,6 +592,7 @@ void app_settings_set_bookmark_path(const char *path) {
     const char *ext=path?strrchr(path,'.'):NULL;
     if(!path || (path[0] && (strncmp(path,"/sdcard/",8)||!ext||strcasecmp(ext,".png"))) ||
         strnlen(path,sizeof(s_bookmark))>=sizeof(s_bookmark)) return;
+    if(!strcmp(s_bookmark,path)) return;
     nvs_handle_t h;
     if(nvs_open(NVS_NS,NVS_READWRITE,&h)!=ESP_OK)return;
     esp_err_t err=nvs_set_str(h,NVS_KEY_BOOKMARK,path);
@@ -598,6 +604,7 @@ const char* app_settings_wallpaper_path(void) { return s_wallpaper; }
 void app_settings_set_wallpaper_path(const char* path) {
     if (!path || (path[0] && strncmp(path, "/sdcard/", 8)) ||
         strnlen(path, sizeof(s_wallpaper)) >= sizeof(s_wallpaper)) return;
+    if (!strcmp(s_wallpaper, path)) return;
     if (nvs_put_str(NVS_KEY_WALLPAPER, path)) strlcpy(s_wallpaper, path, sizeof(s_wallpaper));
 }
 
@@ -626,8 +633,7 @@ uint8_t app_settings_last_wake(void) {
 
 void app_settings_set_last_wake(uint8_t src) {
     if (src == s_last_wake) return;
-    s_last_wake = src;
-    nvs_put_u8(NVS_KEY_WAKE, src);
+    if (nvs_put_u8(NVS_KEY_WAKE, src)) s_last_wake = src;
 }
 
 uint8_t app_settings_last_boot(void) {
@@ -636,8 +642,7 @@ uint8_t app_settings_last_boot(void) {
 
 void app_settings_set_last_boot(uint8_t reason) {
     if (reason == 0 || reason == s_last_boot) return;
-    s_last_boot = reason;
-    nvs_put_u8(NVS_KEY_BOOT, reason);
+    if (nvs_put_u8(NVS_KEY_BOOT, reason)) s_last_boot = reason;
 }
 
 bool app_settings_pickup_wake(void) {
@@ -652,6 +657,7 @@ void app_settings_set_pickup_wake(bool on) {
 void app_settings_set_font_path(const char* path) {
     if(!path)path="";
     if(strnlen(path,sizeof(s_font))>=sizeof(s_font))return;
+    if(!strcmp(s_font,path))return;
     if(nvs_put_str(NVS_KEY_FONT,path))strlcpy(s_font,path,sizeof(s_font));
 }
 
@@ -735,6 +741,7 @@ bool app_settings_set_book_background_path(const char *path) {
 bool app_settings_set_background(const char *path, unsigned strength) {
     if (strength > 2 || !path || (path[0] && !app_settings_builtin_background(path) && strncmp(path, "/sdcard/pictures/", 17)) ||
         strnlen(path, sizeof(s_book_background)) >= sizeof(s_book_background) || strstr(path, "/../")) return false;
+    if (strength == s_background_strength && !strcmp(s_book_background, path)) return true;
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
     esp_err_t err = nvs_set_str(h, NVS_KEY_BOOK_BACKGROUND, path);
@@ -843,16 +850,18 @@ void app_settings_set_reader_key_preset(unsigned preset) {
         {APP_READER_KEY_HOME, APP_READER_KEY_FULLSCREEN, APP_READER_KEY_TOOLS}
     };
     if (preset < 1 || preset > 2) return;
+    const uint8_t hold = preset == 1 ? APP_READER_KEY_HOME : APP_READER_KEY_REFRESH;
+    if (!memcmp(s_reader_keys, values[preset - 1], sizeof(s_reader_keys)) && s_reader_hold_action == hold) return;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return;
     for (unsigned i = 0; i < 3 && err == ESP_OK; ++i) err = nvs_set_u8(h, s_reader_key_names[i], values[preset - 1][i]);
-    if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_HOLD_ACTION, preset == 1 ? APP_READER_KEY_HOME : APP_READER_KEY_REFRESH);
+    if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_HOLD_ACTION, hold);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) {
         memcpy(s_reader_keys, values[preset - 1], sizeof(s_reader_keys));
-        s_reader_hold_action = preset == 1 ? APP_READER_KEY_HOME : APP_READER_KEY_REFRESH;
+        s_reader_hold_action = hold;
     }
 }
 

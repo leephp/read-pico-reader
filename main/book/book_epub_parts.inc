@@ -3,17 +3,30 @@
 #define EPUB_PART_WINDOW (48u * 1024u)
 #define EPUB_PART_WRAPPERS 4096u
 #define EPUB_PART_HEAD 8192u
+#define EPUB_PART_HIST_SLOTS 3u
+#define EPUB_PART_HIST_ITEM_MAX (24u * 1024u)
 
 typedef struct {
     uint16_t start, name, length;
 } epub_part_tag_t;
 
+// 最近解析过的分片原文快照：大章节内回翻几页直接重解析缓存片段，避免从字节 0 重解压整章与重析 CSS。
+// Recent raw-HTML part snapshots: back-turns within a large chapter re-parse the cached slice instead of re-inflating from byte 0.
+typedef struct {
+    char *html;
+    size_t base, text_len, source, cut, prefix_len;
+    bool more, valid;
+} epub_part_hist_t;
+
 struct epub_parts {
     zip_stream_t *stream;
     size_t chapter, total, source, available, cut, base, text_len;
     size_t head_len, wrappers_len, prefix_len, depth, head_start;
+    bool parsed;
     char *css;
     size_t css_len;
+    epub_part_hist_t hist[EPUB_PART_HIST_SLOTS];
+    uint8_t hist_next;
     char head[EPUB_PART_HEAD], wrappers[EPUB_PART_WRAPPERS];
     epub_part_tag_t tags[EPUB_XML_DEPTH];
     char buffer[EPUB_PART_HEAD + EPUB_PART_WRAPPERS + EPUB_PART_WINDOW + 1];
@@ -22,8 +35,55 @@ struct epub_parts {
 static void epub_parts_close(epub_parts_t *parts) {
     if (!parts) return;
     zip_stream_close(parts->stream);
+    for (size_t i = 0; i < EPUB_PART_HIST_SLOTS; ++i) free(parts->hist[i].html);
     free(parts->css);
     free(parts);
+}
+
+static void epub_part_hist_save(epub_parts_t *s) {
+    if (!s || !s->parsed || !s->cut) return;
+    const size_t total = s->prefix_len + s->cut;
+    if (!total || total > EPUB_PART_HIST_ITEM_MAX) return;
+    // 同一起点覆盖更新，避免重复占位。/ Update in place if this part is already cached.
+    int slot = -1;
+    for (size_t i = 0; i < EPUB_PART_HIST_SLOTS; ++i) {
+        if (s->hist[i].valid && s->hist[i].source == s->source) { slot = (int)i; break; }
+    }
+    if (slot < 0) {
+        slot = (int)(s->hist_next % EPUB_PART_HIST_SLOTS);
+        s->hist_next = (uint8_t)((s->hist_next + 1u) % EPUB_PART_HIST_SLOTS);
+    }
+    char *copy = psram(total + 1);
+    if (!copy) return;
+    const char *raw = s->buffer + EPUB_PART_HEAD + EPUB_PART_WRAPPERS;
+    memcpy(copy, raw - s->prefix_len, total);
+    copy[total] = 0;
+    free(s->hist[slot].html);
+    s->hist[slot] = (epub_part_hist_t){
+        .html = copy,
+        .base = s->base,
+        .text_len = s->text_len,
+        .source = s->source,
+        .cut = s->cut,
+        .prefix_len = s->prefix_len,
+        .more = s->source + s->cut < s->total,
+        .valid = true,
+    };
+}
+
+static const epub_part_hist_t *epub_part_hist_find(const epub_parts_t *s, size_t offset,
+                                                   size_t source_offset) {
+    if (!s) return NULL;
+    for (size_t i = 0; i < EPUB_PART_HIST_SLOTS; ++i) {
+        const epub_part_hist_t *h = &s->hist[i];
+        if (!h->valid || !h->html) continue;
+        if (source_offset != SIZE_MAX) {
+            if (source_offset >= h->source && source_offset < h->source + h->cut) return h;
+        } else if (offset >= h->base && (offset < h->base + h->text_len + 1 || !h->more)) {
+            return h;
+        }
+    }
+    return NULL;
 }
 
 static void epub_parts_reset(book_epub_t *book) {
@@ -158,7 +218,11 @@ static esp_err_t part_advance(book_epub_t *book, epub_parts_t *s) {
     char *raw = s->buffer + EPUB_PART_HEAD + EPUB_PART_WRAPPERS;
     size_t consumed = s->cut;
     size_t remaining = s->available - consumed;
-    if (consumed) s->base += s->text_len + 1;
+    if (consumed) {
+        epub_part_hist_save(s);
+        s->base += s->text_len + 1;
+    }
+    s->parsed = false;
     s->source += consumed;
     memmove(raw, raw + consumed, remaining);
     size_t more;
@@ -203,6 +267,31 @@ esp_err_t book_epub_load_part(book_epub_t *book, size_t chapter, size_t offset, 
     }
     epub_parts_t *s = book->parts;
     esp_err_t err;
+    // 回翻命中历史分片快照时直接重解析该片段，保留当前流与 CSS，避免从字节 0 重解压。
+    // Serve back-turns directly from cached raw-part snapshots, keeping the stream and CSS intact.
+    if (s && s->chapter == chapter && !anchor && !last &&
+        ((source_offset != SIZE_MAX && source_offset < s->source) ||
+         (source_offset == SIZE_MAX && offset < s->base))) {
+        const epub_part_hist_t *h = epub_part_hist_find(s, offset, source_offset);
+        if (h) {
+            size_t target = source_offset != SIZE_MAX
+                ? source_offset - h->source + h->prefix_len : SIZE_MAX;
+            *local_offset = 0;
+            err = parse_chapter_html(book, chapter, h->html, h->prefix_len + h->cut,
+                                     s->css, s->css_len, NULL, target, local_offset, out);
+            if (err != ESP_OK) return err;
+            if (source_offset != SIZE_MAX && !out->target_found && h->base) {
+                html_text_free(out);
+                return book_epub_load_part(book, chapter, 0, false, NULL, SIZE_MAX, local_offset, out);
+            }
+            if (source_offset == SIZE_MAX) *local_offset = offset > h->base ? offset - h->base : 0;
+            out->part_base = h->base;
+            out->part_more = h->more;
+            out->source_begin = h->source;
+            out->source_end = h->source + h->cut;
+            return ESP_OK;
+        }
+    }
     if (!s || s->chapter != chapter || offset < s->base || anchor || source_offset < s->source) {
         err = parts_start(book, chapter, bytes);
         if (err != ESP_OK) {
@@ -213,6 +302,17 @@ esp_err_t book_epub_load_part(book_epub_t *book, size_t chapter, size_t offset, 
                                          (anchor || source_offset != SIZE_MAX) ? local_offset : NULL, out);
         }
         s = book->parts;
+    }
+    // 顺翻跨入下一分片时跳过对当前已解析分片的重复解析。
+    // Skip re-parsing the already-parsed current part when advancing forward into the next part.
+    if (!anchor && !last && s->parsed && s->source + s->cut < s->total &&
+        ((source_offset == SIZE_MAX && offset >= s->base + s->text_len + 1) ||
+         (source_offset != SIZE_MAX && source_offset >= s->source + s->cut))) {
+        err = part_advance(book, s);
+        if (err != ESP_OK) {
+            epub_parts_reset(book);
+            return err;
+        }
     }
     for (;;) {
         bool more = s->source + s->cut < s->total;
@@ -225,6 +325,7 @@ esp_err_t book_epub_load_part(book_epub_t *book, size_t chapter, size_t offset, 
                                 s->css, s->css_len, anchor, target, local_offset, out);
         if (err != ESP_OK) break;
         s->text_len = out->len;
+        s->parsed = true;
         size_t next = s->base + s->text_len + 1;
         bool searching = anchor || source_offset != SIZE_MAX;
         bool found = searching ? out->target_found : offset < next;
