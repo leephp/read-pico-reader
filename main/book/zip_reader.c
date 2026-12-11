@@ -83,13 +83,7 @@ static uint32_t zip_crc_update(uint32_t crc, const uint8_t* data, size_t len) {
 #ifdef ESP_PLATFORM
     // ESP-IDF ROM 的 esp_rom_crc32_le 内部对初值与结果各取一次反；零 Flash 开销。
     // ESP-IDF ROM esp_rom_crc32_le inverts both input and output internally; zero flash cost.
-    while (len) {
-        const uint32_t chunk = len > UINT32_MAX ? UINT32_MAX : (uint32_t)len;
-        crc = ~esp_rom_crc32_le(~crc, data, chunk);
-        data += chunk;
-        len -= chunk;
-    }
-    return crc;
+    return ~esp_rom_crc32_le(~crc, data, (uint32_t)len);
 #else
     // 宿主/模拟器按字节查表，避免逐位 8 次循环。/ Host/simulator byte table replaces 8-bit loop.
     static uint32_t table[256];

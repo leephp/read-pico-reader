@@ -1756,8 +1756,13 @@ static void why_store(const char *why) {
     if (err == ESP_OK && nvs_commit(h) == ESP_OK) {
         s_why_loaded = true;
         s_why_present = has;
-        if (has) snprintf(s_why_cached, sizeof(s_why_cached), "%s", why);
-        else s_why_cached[0] = 0;
+        if (has) {
+            const size_t n = strnlen(why, sizeof(s_why_cached) - 1);
+            memcpy(s_why_cached, why, n);
+            s_why_cached[n] = 0;
+        } else {
+            s_why_cached[0] = 0;
+        }
     }
     nvs_close(h);
 }
@@ -1780,7 +1785,9 @@ static bool why_load(char *out, size_t cap) {
         out[0] = 0;
         return false;
     }
-    snprintf(out, cap, "%s", s_why_cached);
+    const size_t n = strnlen(s_why_cached, cap - 1);
+    memcpy(out, s_why_cached, n);
+    out[n] = 0;
     return out[0] != 0;
 }
 

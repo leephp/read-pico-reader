@@ -214,7 +214,7 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
     },
     "components/ble_page_turner/src/ble_page_turner.c": {
-      "sha256": "f30cdcb6f9860498956d8c25b431398aa08bea7b7ceb194a9c4e3c125ba0a7f0",
+      "sha256": "3b2e367078fc3df39518f08b5421e8a8b0519ad65b7467e2b91e46c11f594a06",
       "reason": "2026-12-11 P1-1: Cache BLE boot_tries/why in RAM so 5ms ble_pt_sync loop avoids steady/backoff/lockout NVS polling."
     },
     "components/continuous_du/include/continuous_du.h": {
