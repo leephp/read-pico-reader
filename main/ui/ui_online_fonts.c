@@ -104,14 +104,14 @@ app_redraw_t ui_online_fonts_gesture(ui_online_fonts_t *ui,const ui_gesture_even
         }
         return APP_REDRAW_NONE;
     }
-    if(ui_rect_hit(back_rect(),x,y)||ui_rect_hit(return_rect(),x,y)){
+    if(ui_nav_back_hit(36,79,(uint16_t)x,(uint16_t)y)||ui_rect_hit(back_rect(),x,y)||ui_rect_hit_pad(return_rect(),12,14,(uint16_t)x,(uint16_t)y)){
         if(ui->status.busy){ui->confirm_cancel=true;ui->leave_after_cancel=true;}
         else ui->closed=true;
         return APP_REDRAW_PAGE;
     }
     for(unsigned i=0;i<ONLINE_FONT_COUNT;++i){
         EpdRect b=download_rect(i);
-        if(!ui_rect_hit(b,x,y)||!ui_rect_hit(b,event->x,event->y))continue;
+        if(!ui_rect_hit_pad(b,12,12,(uint16_t)x,(uint16_t)y)||!ui_rect_hit_pad(b,18,18,event->x,event->y))continue;
         if(ui->status.busy){if(ui->status.item==i){ui->confirm_cancel=true;ui->leave_after_cancel=false;return APP_REDRAW_PAGE;}return APP_REDRAW_NONE;}
         if(ui->installed[i])return APP_REDRAW_NONE;
         (void)online_font_start(i);online_font_status(&ui->status);return APP_REDRAW_PAGE;

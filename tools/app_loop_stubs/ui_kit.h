@@ -3,7 +3,8 @@
 #include "common.h"
 #define UI_LONG_PRESS_MS 500
 #define UI_SWIPE_MIN_PX 120
-#define UI_TOUCH_SLOP_PX 24
+#define UI_TOUCH_SLOP_PX 36
+#define UI_TOUCH_RELEASE_SLOP_PX 48
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 EpdRect ui_content_refresh_area(void);

@@ -33,7 +33,7 @@ static void capture_task(void *unused) {
             xSemaphoreTake(lock,portMAX_DELAY);
             if(!active){xSemaphoreGive(lock);break;}
             int64_t now=esp_timer_get_time()/1000;
-            if(cst836u_irq_pending(device) || now-polled >= (last.touched?100:500)) {
+            if(cst836u_irq_pending(device) || now-polled >= (last.touched?30:500)) {
                 cst836u_touch_t fresh={0};
                 esp_err_t err=cst836u_read(device,&fresh);
                 polled=now;

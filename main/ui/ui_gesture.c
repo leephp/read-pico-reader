@@ -47,14 +47,18 @@ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *
     g->x = touch->x; g->y = touch->y;
     int32_t dx = (int32_t)g->x - g->x0, dy = (int32_t)g->y - g->y0;
     int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const int64_t dist2 = (int64_t)dx * dx + (int64_t)dy * dy;
+    const bool was_moved = g->moved;
     // 容差使用二维距离，移回起点也不恢复轻点资格。/ Slop uses two-dimensional distance; returning to the origin never restores tap eligibility.
-    if ((int64_t)dx * dx + (int64_t)dy * dy > (int64_t)UI_TOUCH_SLOP_PX * UI_TOUCH_SLOP_PX) g->moved = true;
+    if (dist2 > (int64_t)UI_TOUCH_SLOP_PX * UI_TOUCH_SLOP_PX) g->moved = true;
     if (ctx->released || !touch->touched) {
         ui_gesture_type_t type = UI_GESTURE_CANCEL;
         if (ctx->released && !g->long_fired) {
             if (ax >= UI_SWIPE_MIN_PX && ax > ay) type = dx < 0 ? UI_GESTURE_SWIPE_L : UI_GESTURE_SWIPE_R;
             else if (ay >= UI_SWIPE_MIN_PX && ay > ax) type = dy < 0 ? UI_GESTURE_SWIPE_U : UI_GESTURE_SWIPE_D;
-            else if (!g->moved) type = UI_GESTURE_TAP;
+            // 按住期间未移动、仅抬手单帧因接触面积缩小产生轻微漂移时，仍按原点确认为轻点。
+            // Tolerate small single-frame lift-off centroid drift when the finger stayed stationary while held.
+            else if (!g->moved || (!was_moved && dist2 <= (int64_t)UI_TOUCH_RELEASE_SLOP_PX * UI_TOUCH_RELEASE_SLOP_PX)) type = UI_GESTURE_TAP;
         }
         bool result = emit(g, type, ctx->now_ms, out);
         ui_gesture_reset(g);

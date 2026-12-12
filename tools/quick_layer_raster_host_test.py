@@ -32,7 +32,7 @@ code=r'''
 #include "font/ui_hanzi_scale.h"
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
-#define UI_TOUCH_SLOP_PX 24
+#define UI_TOUCH_SLOP_PX 36
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_BLACK 0
 #define MALLOC_CAP_SPIRAM 1
@@ -87,6 +87,8 @@ static void heap_caps_free(void *p){
 }
 '''
 code+='static void ui_fill_rect_fast(EpdRect r,uint8_t gray,uint8_t *fb){epd_fill_rect(r,gray,fb);}\n'
+code+='static inline EpdRect ui_rect_pad(EpdRect r,int px,int py){int nx=r.x>px?r.x-px:0,ny=r.y>py?r.y-py:0;return (EpdRect){nx,ny,r.width+(r.x-nx)+px,r.height+(r.y-ny)+py};}\n'
+code+='static inline bool ui_rect_hit_pad(EpdRect r,int px,int py,uint16_t x,uint16_t y){EpdRect p=ui_rect_pad(r,px,py);return x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height;}\n'
 header=(root/'main/ui/ui_quick_menu.h').read_text()
 code+='\n'.join(re.findall(r'^#define UI_QUICK[^\n]*',header,re.M))+'\n'
 for name in ('ui_read_pixel','ui_image_bw_rect','icon_nibble','ui_draw_icon'):

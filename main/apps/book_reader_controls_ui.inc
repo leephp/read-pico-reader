@@ -10,8 +10,8 @@ static EpdRect rc_heading_align_rect(int i) { return (EpdRect){36+i*208,680,196,
 static EpdRect rc_heading_size_rect(unsigned plus) { return (EpdRect){plus ? 576 : 360,747,62,48}; }
 static EpdRect rc_heading_style_rect(int i) { return (EpdRect){36+(i%2)*314,809+(i/2)*160,298,150}; }
 static bool rc_heading_back_hit(int x, int y) {
-    return y < RC_HEADING_TOP || ui_rect_hit((EpdRect){32,RC_HEADING_TOP+25,64,64},x,y) ||
-           ui_rect_hit(rc_done_rect(),x,y);
+    return y < RC_HEADING_TOP || ui_rect_hit((EpdRect){0,RC_HEADING_TOP+8,116,94},x,y) ||
+           ui_rect_hit((EpdRect){24,1132,636,84},x,y);
 }
 static const char *const rc_heading_styles[APP_BOOK_HEADING_COUNT] = {"粗竖线","扉页横线","阶梯题头","章号侧栏"};
 static const char *const rc_heading_aligns[APP_BOOK_HEADING_ALIGN_COUNT] = {"居中","左对齐","右对齐"};

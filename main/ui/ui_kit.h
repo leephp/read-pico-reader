@@ -31,7 +31,8 @@ extern "C" {
 // Page gesture and region-settling thresholds; update INTERACTION.md when tuning on hardware.
 #define UI_LONG_PRESS_MS 500
 #define UI_SWIPE_MIN_PX 120
-#define UI_TOUCH_SLOP_PX 24
+#define UI_TOUCH_SLOP_PX 36
+#define UI_TOUCH_RELEASE_SLOP_PX 48
 #define UI_SETTLE_IDLE_MS 2000
 #define UI_SETTLE_DU_MAX 6
 
@@ -235,6 +236,33 @@ EpdRect ui_inset_rect(EpdRect r, int d);
 EpdRect ui_rect_union(EpdRect a, EpdRect b);
 
 bool ui_rect_hit(EpdRect rect, uint16_t x, uint16_t y);
+/// 向外扩展不可见触控热区并裁剪到屏幕边界，不影响视觉绘制矩形。
+/// Expand an invisible hit box and clamp to screen bounds without moving painted artwork.
+static inline EpdRect ui_rect_pad(EpdRect rect, int px, int py) {
+    int x0 = rect.x - px, y0 = rect.y - py;
+    int x1 = rect.x + rect.width + px, y1 = rect.y + rect.height + py;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > UI_LOCK_WIDTH) x1 = UI_LOCK_WIDTH;
+    if (y1 > UI_LOCK_HEIGHT) y1 = UI_LOCK_HEIGHT;
+    return (EpdRect){x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
+}
+static inline bool ui_rect_hit_pad(EpdRect rect, int px, int py, uint16_t x, uint16_t y) {
+    EpdRect p = ui_rect_pad(rect, px, py);
+    return (int)x >= p.x && (int)x < p.x + p.width &&
+           (int)y >= p.y && (int)y < p.y + p.height;
+}
+/// 统一左上角圆形返回键的不可见触控热区（贴左边、完整覆盖视觉反馈区）。
+/// Shared invisible hit box for top-left circular back buttons (flush to left edge, covers feedback box).
+static inline bool ui_nav_back_hit(int bx, int by, uint16_t x, uint16_t y) {
+    int x0 = bx > 36 ? bx - 36 : 0;
+    int y0 = by > 15 ? by - 15 : 0;
+    int x1 = bx + 80;
+    int y1 = by + 85;
+    if (x1 > UI_LOCK_WIDTH) x1 = UI_LOCK_WIDTH;
+    if (y1 > UI_LOCK_HEIGHT) y1 = UI_LOCK_HEIGHT;
+    return (int)x >= x0 && (int)x < x1 && (int)y >= y0 && (int)y < y1;
+}
 /// 等分网格：cols 列、从 y0 起按行高 h + UI_GAP 向下排。绘制和命中共用。
 /// Equal-width grid: cols columns from y0, row height h + UI_GAP. Shared by draw and hit-test.
 EpdRect ui_grid_rect(int col, int cols, int row, int y0, int h);

@@ -1048,20 +1048,25 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     return APP_REDRAW_NONE;
 }
 static bool hit(EpdRect r,int x,int y) {return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
+static bool home_goal_icon_hit(int x,int y) { return hit((EpdRect){496,72,82,92},x,y); }
+static bool home_avatar_hit(int x,int y) { return hit((EpdRect){578,72,96,92},x,y); }
+static bool home_comp_arrow_hit(bool right,int x,int y) {
+    return hit(right ? (EpdRect){564,448,108,112} : (EpdRect){12,448,108,112}, x, y);
+}
 static EpdRect control(int x,int y) {
     if(s_view==HOME_ROOT) {
         if(featured()->path[0] && hit(continue_card_hit_rect(),x,y))return continue_card_rect();
-        if(hit((EpdRect){510,88,60,60},x,y))return(EpdRect){510,88,60,60};
-    }else if(hit((EpdRect){36,78,60,60},x,y))return(EpdRect){0}; // 共享圆圈反馈负责题头返回，避免再叠错位框。/ Shared circle feedback owns header backs; do not add a shifted frame.
+        if(home_goal_icon_hit(x,y))return(EpdRect){510,88,60,60};
+    }else if(ui_nav_back_hit(36,79,(uint16_t)x,(uint16_t)y))return(EpdRect){0}; // 共享圆圈反馈负责题头返回，避免再叠错位框。/ Shared circle feedback owns header backs; do not add a shifted frame.
     if(s_view==HOME_COMPONENT){
-        if(hit((EpdRect){36,472,64,64},x,y))return(EpdRect){36,472,64,64};
-        if(hit((EpdRect){584,472,64,64},x,y))return(EpdRect){584,472,64,64};
+        if(home_comp_arrow_hit(false,x,y))return(EpdRect){36,472,64,64};
+        if(home_comp_arrow_hit(true,x,y))return(EpdRect){584,472,64,64};
     }
-    if((s_view==HOME_COMPONENT||s_view==HOME_TIME)&&hit((EpdRect){36,996,612,76},x,y))return(EpdRect){36,996,612,76};
+    if((s_view==HOME_COMPONENT||s_view==HOME_TIME)&&ui_rect_hit_pad((EpdRect){36,996,612,76},12,12,(uint16_t)x,(uint16_t)y))return(EpdRect){36,996,612,76};
     if(s_view==HOME_GOAL) {
-        if(hit((EpdRect){56,834,86,86},x,y))return(EpdRect){56,834,86,86};
-        if(hit((EpdRect){542,834,86,86},x,y))return(EpdRect){542,834,86,86};
-        if(hit((EpdRect){36,1008,612,72},x,y))return(EpdRect){36,1008,612,72};
+        if(ui_rect_hit_pad((EpdRect){56,834,86,86},14,12,(uint16_t)x,(uint16_t)y))return(EpdRect){56,834,86,86};
+        if(ui_rect_hit_pad((EpdRect){542,834,86,86},14,12,(uint16_t)x,(uint16_t)y))return(EpdRect){542,834,86,86};
+        if(ui_rect_hit_pad((EpdRect){36,1008,612,72},12,12,(uint16_t)x,(uint16_t)y))return(EpdRect){36,1008,612,72};
     }
     return(EpdRect){0};
 }
@@ -1077,7 +1082,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     bool restore=s_press_pending;
-    if(ev->type==UI_GESTURE_MOVE) {if(s_press_pending&&!hit(continue_card_pressed()?continue_card_hit_rect():s_pressed,ev->x,ev->y)){s_press_pending=false;s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;}
+    if(ev->type==UI_GESTURE_MOVE) {if(s_press_pending&&!ui_rect_hit_pad(continue_card_pressed()?continue_card_hit_rect():s_pressed,18,18,ev->x,ev->y)){s_press_pending=false;s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;}
     s_press_pending=false;
     s_component_warm_after_ms=ctx->now_ms+600;
     if(ev->type==UI_GESTURE_LONG_PRESS&&s_view==HOME_ROOT&&hit((EpdRect){24,640,320,365},ev->x0,ev->y0)) {
@@ -1085,8 +1090,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
     }
     if(s_view==HOME_COMPONENT&&ev->y0>=250&&ev->y0<970){
         int direction=ev->type==UI_GESTURE_SWIPE_L?1:ev->type==UI_GESTURE_SWIPE_R?-1:0;
-        if(ev->type==UI_GESTURE_TAP&&hit((EpdRect){36,472,64,64},ev->x0,ev->y0))direction=-1;
-        if(ev->type==UI_GESTURE_TAP&&hit((EpdRect){584,472,64,64},ev->x0,ev->y0))direction=1;
+        if(ev->type==UI_GESTURE_TAP&&home_comp_arrow_hit(false,ev->x0,ev->y0))direction=-1;
+        if(ev->type==UI_GESTURE_TAP&&home_comp_arrow_hit(true,ev->x0,ev->y0))direction=1;
         if(direction){
             unsigned index=component_index(s_component_browse);
             bool was_current=s_component_browse==app_settings_home_component(),had_error=s_save_error;
@@ -1103,23 +1108,23 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
     }
     if(ev->type!=UI_GESTURE_TAP) {if(restore){s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;}
     int x=ev->x0,y=ev->y0;
-    if(s_view!=HOME_ROOT&&hit((EpdRect){36,78,60,60},x,y)) {s_view=HOME_ROOT;s_save_error=false;return APP_REDRAW_PAGE;}
+    if(s_view!=HOME_ROOT&&ui_nav_back_hit(36,79,(uint16_t)x,(uint16_t)y)) {s_view=HOME_ROOT;s_save_error=false;return APP_REDRAW_PAGE;}
     if(s_view==HOME_COMPONENT) {
-        if(hit((EpdRect){36,996,612,76},x,y)) {
+        if(ui_rect_hit_pad((EpdRect){36,996,612,76},12,12,(uint16_t)x,(uint16_t)y)) {
             s_save_error=s_component_browse!=app_settings_home_component()&&app_settings_set_home_component(s_component_browse)!=ESP_OK;
             if(!s_save_error) s_view=HOME_ROOT;
             return APP_REDRAW_PAGE;
         }
     }else if(s_view==HOME_TIME){
-        if(hit((EpdRect){36,996,612,76},x,y)){s_view=HOME_COMPONENT;s_clock_base_attempted=false;s_component_browse=app_settings_home_component();s_save_error=false;return APP_REDRAW_PAGE;}
+        if(ui_rect_hit_pad((EpdRect){36,996,612,76},12,12,(uint16_t)x,(uint16_t)y)){s_view=HOME_COMPONENT;s_clock_base_attempted=false;s_component_browse=app_settings_home_component();s_save_error=false;return APP_REDRAW_PAGE;}
     }else if(s_view==HOME_GOAL) {
         uint8_t old=s_goal_draft;
-        if(hit((EpdRect){56,834,86,86},x,y)&&s_goal_draft>5)s_goal_draft-=5;
-        else if(hit((EpdRect){542,834,86,86},x,y)&&s_goal_draft<180)s_goal_draft+=5;
-        else if(hit((EpdRect){36,1008,612,72},x,y)) {
+        if(ui_rect_hit_pad((EpdRect){56,834,86,86},14,12,(uint16_t)x,(uint16_t)y)&&s_goal_draft>5)s_goal_draft-=5;
+        else if(ui_rect_hit_pad((EpdRect){542,834,86,86},14,12,(uint16_t)x,(uint16_t)y)&&s_goal_draft<180)s_goal_draft+=5;
+        else if(ui_rect_hit_pad((EpdRect){36,1008,612,72},12,12,(uint16_t)x,(uint16_t)y)) {
             s_save_error=app_settings_set_home_goal_minutes(s_goal_draft)!=ESP_OK;if(!s_save_error) s_view=HOME_ROOT;
             return APP_REDRAW_PAGE;
-        }else {const uint8_t presets[]={15,30,60};for(int i=0;i<3;++i)if(hit((EpdRect){36+i*214,920,184,56},x,y))s_goal_draft=presets[i];}
+        }else {const uint8_t presets[]={15,30,60};for(int i=0;i<3;++i)if(hit((EpdRect){28+i*214,920,200,74},x,y))s_goal_draft=presets[i];}
         if(old!=s_goal_draft){s_area=(EpdRect){36,198,612,830};return APP_REDRAW_AREA;}
     }else {
         int tab=ui_nav_hit(x,y);if(tab>=0){ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
@@ -1127,7 +1132,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
             if(app_settings_home_component()==APP_HOME_FOLDER){ui_nav_request(ctx,1);return APP_REDRAW_NONE;}
             s_time_trail.valid=false;s_view=HOME_TIME;s_time_pending=false;s_time_stamp=-1;refresh_days();return APP_REDRAW_PAGE;
         }
-        if(hit((EpdRect){354,640,294,365},x,y)||hit((EpdRect){510,88,60,60},x,y)) {
+        if(hit((EpdRect){354,640,294,365},x,y)||home_goal_icon_hit(x,y)) {
             refresh_days();s_goal_draft=app_settings_home_goal_minutes();s_view=HOME_GOAL;s_save_error=false;return APP_REDRAW_PAGE;
         }
         if(hit(continue_card_hit_rect(),x,y)) {
@@ -1136,7 +1141,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
             if(restore){s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}
             return APP_REDRAW_NONE;
         }
-        if(hit((EpdRect){588,88,60,60},x,y)){ui_nav_request(ctx,3);return APP_REDRAW_NONE;}
+        if(home_avatar_hit(x,y)){ui_nav_request(ctx,3);return APP_REDRAW_NONE;}
     }
     if(restore){s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;
 }

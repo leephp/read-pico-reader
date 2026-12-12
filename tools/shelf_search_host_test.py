@@ -78,11 +78,11 @@ int main(void){
 }
 '''
 action=function('action_at',b);control=function('control_at',b);paint=function('paint_control',b)
-assert 'if(ui_rect_hit(shelf_search_rect(ctx->leaf,leaves()),x,y)){search_begin();return APP_REDRAW_PAGE;}' in action
-assert action.index('if(ui_rect_hit(shelf_search_rect(')<action.index('int pager=ui_pager_hit')
-assert action.index('return shelf_search_clear(ctx);')<action.index('if(ui_rect_hit(shelf_search_rect(')
+assert 'if(shelf_search_hit(ctx->leaf,leaves(),x,y)){search_begin();return APP_REDRAW_PAGE;}' in action
+assert action.index('if(shelf_search_hit(')<action.index('int pager=ui_pager_hit')
+assert action.index('return shelf_search_clear(ctx);')<action.index('if(shelf_search_hit(')
 assert 'return 113;' in control and 'shelf_search_clear_rect' in paint
-assert 'if(s_view==SHELF&&ui_rect_hit(shelf_search_rect(ctx->leaf,leaves()),x,y)){*rect=shelf_search_rect(ctx->leaf,leaves());return 112;}' in control
+assert 'if(s_view==SHELF&&shelf_search_hit(ctx->leaf,leaves(),x,y)){*rect=shelf_search_rect(ctx->leaf,leaves());return 112;}' in control
 assert 'shelf_search_rect(ctx->leaf,leaves());if(!memcmp(&rect,&search,sizeof(rect)))return shelf_key_paint(ctx);' in paint
 with tempfile.TemporaryDirectory()as d:
  p=Path(d)/'test.c';p.write_text(u);out=p.with_suffix('')

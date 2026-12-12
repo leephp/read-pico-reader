@@ -100,8 +100,7 @@ bool ui_click_feedback_cancel_at(int x, int y) {
     bool outside = s_active.kind == UI_CLICK_NAV
         ? x < 0 || x >= UI_LOCK_WIDTH || y < UI_NAV_TOUCH_TOP || y >= UI_LOCK_HEIGHT ||
           x / (UI_LOCK_WIDTH / 4) != s_x / (UI_LOCK_WIDTH / 4)
-        : x < s_active.area.x || x >= s_active.area.x + s_active.area.width ||
-          y < s_active.area.y || y >= s_active.area.y + s_active.area.height;
+        : !ui_rect_hit_pad(s_active.area, 26, 18, (uint16_t)(x < 0 ? 0 : x), (uint16_t)(y < 0 ? 0 : y));
     return s_pixels && (outside ||
         x - s_x > UI_TOUCH_SLOP_PX || s_x - x > UI_TOUCH_SLOP_PX ||
         y - s_y > UI_TOUCH_SLOP_PX || s_y - y > UI_TOUCH_SLOP_PX);
@@ -113,7 +112,7 @@ bool ui_click_feedback_press(uint8_t *fb, int x, int y, EpdRect *area) {
         bool hit = s_controls[i].kind == UI_CLICK_NAV
             ? y >= UI_NAV_TOUCH_TOP && y < UI_LOCK_HEIGHT && x >= 0 && x < UI_LOCK_WIDTH &&
               x / (UI_LOCK_WIDTH / 4) == (r.x + r.width / 2) / (UI_LOCK_WIDTH / 4)
-            : x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+            : (x >= 0 && y >= 0 && ui_rect_hit_pad(r, 26, 18, (uint16_t)x, (uint16_t)y));
         if (!hit) continue;
         s_pixels = heap_caps_malloc((size_t)r.width * r.height, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_pixels) return false;

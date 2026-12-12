@@ -45,7 +45,7 @@ static void ui_pager_draw(uint8_t *fb,const char *label,int page,int pages,bool 
 }
 '''+gesture+'\n'
 u+=re.search(r'enum \{ UI_PAGER_NONE=[^}]+\};',header)[0]+'\n'
-for macro in ['UI_TOUCH_SLOP_PX','UI_SWIPE_MIN_PX','UI_LONG_PRESS_MS']:
+for macro in ['UI_TOUCH_SLOP_PX','UI_TOUCH_RELEASE_SLOP_PX','UI_SWIPE_MIN_PX','UI_LONG_PRESS_MS']:
  u+=re.search(r'^#define '+macro+r' .*',header,re.M)[0]+'\n'
 for name in ['ui_rect_hit','ui_pager_area_at','ui_pager_rect_at','ui_pager_hit_at','ui_pager_area','ui_pager_rect','ui_pager_hit','ui_pager_target']:
  u+=function(name,kit)+'\n'
@@ -97,11 +97,11 @@ int main(void){
    assert(sample(x,y,false,false,true,false,0)==APP_REDRAW_AREA);
    assert(ctx.leaf==(a<2?0:2)&&remembered==ctx.leaf&&prepares==1&&renders==1);
    assert(!s_shelf_key_paint_pending&&s_shelf_page_pending&&s_area.y==176&&s_area.height==912);
-   // A small release drift beyond the 50px painted target still belongs to its pressed arrow.
-   // 轻点在箭头边缘小幅漂移不再被通用控件的严格终点命中吞掉。
-   reset(1);assert(ui_pager_hit(x,r.y+r.height+3)<0);
-   sample(x,r.y+r.height-3,true,true,false,false,1);
-   sample(x,r.y+r.height+3,false,false,true,false,0);
+   // A small release drift beyond the 80px expanded target still belongs to its pressed arrow.
+   // 轻点在扩展箭头边缘小幅漂移不再被通用控件的严格终点命中吞掉。
+   reset(1);assert(ui_pager_hit(x,r.y+r.height+3)==a&&ui_pager_hit(x,r.y+66)<0);
+   sample(x,r.y+63,true,true,false,false,1);
+   sample(x,r.y+68,false,false,true,false,0);
    assert(ctx.leaf==(a<2?0:2)&&prepares==1);
    reset(1);sample(x,y,true,true,false,false,1);
    sample(x,y+40,true,false,false,false,1);sample(x,y+40,false,false,true,false,0);

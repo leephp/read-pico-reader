@@ -60,7 +60,9 @@ bool ui_quick_menu_feed(ui_quick_menu_t *menu, const app_ctx_t *ctx, bool allowe
     }
     int x = ctx->touch->x, y = ctx->touch->y;
     if (ctx->pressed && ctx->touch->touched) {
-        if (!menu->open && y > UI_QUICK_EDGE_PX) return false;
+        /* 顶部左右 92px 边角留给页面顶角按钮，中间宽区域照常下拉呼出快捷菜单。
+         * Reserve top-left/top-right 92px corners for page corner buttons; center strip opens quick menu. */
+        if (!menu->open && (y > UI_QUICK_EDGE_PX || x < 92 || x >= UI_LOCK_WIDTH - 92)) return false;
         if (menu->open && ui_key_hit_test(x, y) >= 0) {
             dismiss(menu, action);
             return true;

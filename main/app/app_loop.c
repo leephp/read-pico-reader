@@ -881,9 +881,9 @@ void app_loop_run(const app_loop_config_t* config) {
         bool captured=reader_capture_take(&touch,&touch_sample_ms,&capture_cancel);
         if(captured) {s_last_raw=touch;s_touch_poll_ms=touch_now_ms;}
         if(capture_cancel){cancel_gesture(&ctx,current,&gesture);held_key=-1;was_touched=false;}
-        // 按住时每100ms 兜底确认松开，空闲时每500ms 兜底确认按下。
-        // Confirm a release every100ms while pressed and a press every500ms while idle.
-        const int64_t touch_interval = s_last_raw.touched ? 100 : 500;
+        // 按住时每30ms 兜底确认松开，空闲时每500ms 兜底确认按下。
+        // Confirm a release every 30ms while pressed and a press every 500ms while idle.
+        const int64_t touch_interval = s_last_raw.touched ? 30 : 500;
         if (!captured && (cst836u_irq_pending(config->tp) || touch_now_ms - s_touch_poll_ms >= touch_interval)) {
             cst836u_touch_t fresh = { 0 };
             err = cst836u_read(config->tp, &fresh);

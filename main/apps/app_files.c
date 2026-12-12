@@ -248,7 +248,10 @@ static bool file_pager_event(app_ctx_t *ctx,const ui_gesture_event_t *ev,app_red
     if(ev->type==UI_GESTURE_PRESS){s_pager_pressed=start;*redraw=file_pager_paint(ctx);return true;}
     if(ev->type==UI_GESTURE_MOVE&&start==end)return true;
     bool decorated=s_pager_pressed>=0;s_pager_pressed=UI_PAGER_NONE;
-    if(ev->type==UI_GESTURE_TAP&&start>=0&&start==end){
+    // 抬手瞬间微小偏移出按钮边缘仍按起点翻页键提交，避免边缘轻点被吞。
+    // Allow minor release-edge drift off the pager button so border taps still commit.
+    bool near_origin=end<0&&abs((int)ev->x-(int)ev->x0)<=18&&abs((int)ev->y-(int)ev->y0)<=18;
+    if(ev->type==UI_GESTURE_TAP&&start>=0&&(start==end||near_origin)){
         int target=ui_pager_target(start,s_page,file_pager_pages());
         if(target!=s_page){s_page=target;*redraw=APP_REDRAW_PAGE;return true;}
     }
@@ -1886,7 +1889,7 @@ static app_redraw_t save_rename(void) {
 static app_redraw_t action_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     const int y=(int)ev->y0-file_sheet_offset();
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
-    if (y < 430 || (ev->x0 >= 596 && y < 510) || y >= 918) {
+    if (y < 430 || (ev->x0 >= 580 && y < 526) || y >= 918) {
 #ifdef ESP_PLATFORM
         if (atomic_load(&s_op_running) && s_op.kind == FILE_OP_COPY) {
             atomic_store(&s_op_cancel, true);
@@ -2034,19 +2037,19 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_PAGE;
     }
     if(s_view==FILE_VIEW_LIST&&s_folder>=0&&ev->type==UI_GESTURE_TAP){
-        if(ui_rect_hit(file_layout_rect(),ev->x0,ev->y0)){s_file_grid=!s_file_grid;s_page=0;return APP_REDRAW_FULL;}
+        if(ui_rect_hit((EpdRect){568,65,100,92},ev->x0,ev->y0)){s_file_grid=!s_file_grid;s_page=0;return APP_REDRAW_FULL;}
         if(ui_rect_hit(file_search_rect(),ev->x0,ev->y0)){
-            if(s_file_query[0]&&ev->x0>=592)return file_search_clear();
+            if(s_file_query[0]&&ev->x0>=576)return file_search_clear();
             copy_utf8(s_query_draft,sizeof(s_query_draft),s_file_query);s_editor_ext[0]=0;
             ui_text_edit_init(&s_editor_input,s_query_draft,sizeof(s_query_draft));ui_keyboard_begin(&s_editor_input,false);
             s_view=FILE_VIEW_SEARCH;return APP_REDRAW_FULL;
         }
-        if(ui_rect_hit(file_select_rect(),ev->x0,ev->y0)){
+        if(ui_rect_hit((EpdRect){554,232,114,72},ev->x0,ev->y0)){
             s_file_selecting=!s_file_selecting;s_batch_count=0;
             for(int i=0;i<s_count;++i)s_files[i].selected=false;
             return APP_REDRAW_FULL;
         }
-        if(ui_rect_hit(file_sort_button(),ev->x0,ev->y0)){s_view=FILE_VIEW_SORT;return APP_REDRAW_PAGE;}
+        if(ui_rect_hit((EpdRect){418,232,136,72},ev->x0,ev->y0)){s_view=FILE_VIEW_SORT;return APP_REDRAW_PAGE;}
         if(s_file_selecting&&ev->y0>=1096){
             if(ui_rect_hit(ui_files_batch_rect(3),ev->x0,ev->y0)){s_file_selecting=false;s_batch_count=0;for(int i=0;i<s_count;++i)s_files[i].selected=false;return APP_REDRAW_FULL;}
             if(ui_rect_hit(ui_files_batch_rect(0),ev->x0,ev->y0)){

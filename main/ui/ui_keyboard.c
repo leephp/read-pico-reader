@@ -277,9 +277,9 @@ static void letter_key(char letter) {
     s_notice[0] = 0; s_raw[n] = letter; s_raw[n + 1] = 0; refresh();
 }
 static ui_keyboard_result_t tap(int x, int y, int top) {
-    if (!s_edit || y < top || y >= top + 510 || x < 24 || x >= 660) return UI_KEYBOARD_NONE;
-    if (ui_rect_hit(rect(24, 0, 144, 44, top), x, y) || ui_rect_hit(rect(176, 0, 144, 44, top), x, y)) {
-        bool nine = x < 168;
+    if (!s_edit || y < top - 12 || y >= top + 518 || x < 12 || x >= 672) return UI_KEYBOARD_NONE;
+    if (ui_rect_hit(rect(16, -12, 156, 66, top), x, y) || ui_rect_hit(rect(172, -12, 156, 66, top), x, y)) {
+        bool nine = x < 172;
         if ((nine && (s_ascii || !s_candidates)) || (nine == s_nine && !s_panel)) return UI_KEYBOARD_NONE;
         if (s_raw[0] && nine != s_nine) {
             char converted[UI_IME_RAW_MAX + 1];
@@ -292,43 +292,46 @@ static ui_keyboard_result_t tap(int x, int y, int top) {
         if (nine) { s_chinese = true; s_upper = false; }
         s_preferred[0] = 0; refresh(); return UI_KEYBOARD_CHANGED;
     }
-    if (y >= top + 104 && y < top + 160) {
-        if (x < 68) return ui_keyboard_page(-1) ? UI_KEYBOARD_CHANGED : UI_KEYBOARD_NONE;
-        if (x >= 616) return ui_keyboard_page(1) ? UI_KEYBOARD_CHANGED : UI_KEYBOARD_NONE;
+    if (y >= top + 92 && y < top + 170) {
+        if (x < 76) return ui_keyboard_page(-1) ? UI_KEYBOARD_CHANGED : UI_KEYBOARD_NONE;
+        if (x >= 608) return ui_keyboard_page(1) ? UI_KEYBOARD_CHANGED : UI_KEYBOARD_NONE;
         EpdRect boxes[5]; size_t count = visible(s_page, boxes, top);
-        for (size_t i = 0; i < count; ++i) if (ui_rect_hit(boxes[i], x, y)) { commit(s_page + i); return UI_KEYBOARD_CHANGED; }
+        for (size_t i = 0; i < count; ++i) {
+            EpdRect hit_box = {boxes[i].x - 4, top + 92, boxes[i].width + 8, 78};
+            if (ui_rect_hit(hit_box, x, y)) { commit(s_page + i); return UI_KEYBOARD_CHANGED; }
+        }
         return UI_KEYBOARD_NONE;
     }
-    if (y >= top + 430 && y < top + 502) {
-        if (x >= 534) {
+    if (y >= top + 416 && y < top + 516) {
+        if (x >= 530) {
             if (!s_raw[0]) return UI_KEYBOARD_DONE;
             snprintf(s_notice, sizeof(s_notice), "请先选择词语，再保存");
-        } else if (x >= 434) {
+        } else if (x >= 430) {
             if (s_nine) return UI_KEYBOARD_NONE;
             if (s_raw[0]) snprintf(s_notice, sizeof(s_notice), "请先选词，再切换语言");
             else if (!s_ascii && s_candidates) { s_chinese = !s_chinese; refresh(); }
             else snprintf(s_notice, sizeof(s_notice), "密码使用英文、数字与符号");
-        } else if (x >= 206) {
+        } else if (x >= 202) {
             if (s_raw[0]) { if (!commit(s_page)) snprintf(s_notice, sizeof(s_notice), "未识别拼音，请继续输入或重输"); }
             else insert(" ");
         } else if (s_raw[0]) snprintf(s_notice, sizeof(s_notice), "请先选词，再输入数字符号");
-        else if (x < 110) s_panel = s_panel ? 0 : 1;
+        else if (x < 114) s_panel = s_panel ? 0 : 1;
         else s_panel = s_panel == 2 ? 3 : 2;
         return UI_KEYBOARD_CHANGED;
     }
     if (s_panel || !s_nine) {
         static const char *const rows[] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
         for (int row = 0; row < 3; ++row) {
-            if (s_panel && row == 2 && ui_rect_hit(rect(600, 336, 56, 68, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
-            if (s_panel && row == 2 && ui_rect_hit(rect(536, 336, 56, 68, top), x, y)) {
+            if (s_panel && row == 2 && ui_rect_hit(rect(596, 331, 72, 78, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
+            if (s_panel && row == 2 && ui_rect_hit(rect(532, 331, 64, 78, top), x, y)) {
                 s_raw[0] = s_preferred[0] = 0;
                 s_edit->text[0] = 0; ui_text_edit_place(s_edit, 0); refresh(); return UI_KEYBOARD_CHANGED;
             }
-            if (!s_panel && row == 2 && ui_rect_hit(rect(24, 336, 80, 68, top), x, y)) { s_upper = !s_upper; return UI_KEYBOARD_CHANGED; }
-            if (!s_panel && row == 2 && ui_rect_hit(rect(578, 336, 82, 68, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
+            if (!s_panel && row == 2 && ui_rect_hit(rect(16, 331, 92, 78, top), x, y)) { s_upper = !s_upper; return UI_KEYBOARD_CHANGED; }
+            if (!s_panel && row == 2 && ui_rect_hit(rect(572, 331, 96, 78, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
             int left = s_panel || !row ? 24 : row == 1 ? 55 : 117;
             int len = s_panel ? 10 : (int)strlen(rows[row]);
-            for (int col = 0; col < len; ++col) if (ui_rect_hit(rect(left + col * 64, 180 + row * 78, 56, 68, top), x, y)) {
+            for (int col = 0; col < len; ++col) if (ui_rect_hit(rect(left + col * 64 - 4, 175 + row * 78, 64, 78, top), x, y)) {
                 if (!s_panel) letter_key(rows[row][col]);
                 else if (s_panel == 1) { char value[2] = {row == 0 ? "1234567890"[col] : ascii_symbols[(row - 1) * 10 + col][0], 0}; insert(value); }
                 else insert((s_chinese && !s_ascii && s_panel != 3 ? symbols : ascii_symbols)[s_panel == 3 && row == 0 && col < 6 ? (const int[]){30,31,28,29,26,27}[col] : row * 10 + col]);
@@ -337,20 +340,20 @@ static ui_keyboard_result_t tap(int x, int y, int top) {
         }
     } else {
         const char *choices[4]; bool more; size_t n = syllables(choices, &more);
-        if (ui_rect_hit(rect(24, 354, 82, 50, top), x, y) && (more || s_syllable_offset)) {
+        if (ui_rect_hit(rect(16, 350, 94, 60, top), x, y) && (more || s_syllable_offset)) {
             s_syllable_offset = more ? s_syllable_offset + 3 : 0;
             s_dirty |= DIRTY_SYLLABLES; return UI_KEYBOARD_CHANGED;
         }
-        for (size_t i = 0; i < n; ++i) if (ui_rect_hit(rect(24, 180 + (int)i * 58, 82, 50, top), x, y)) {
+        for (size_t i = 0; i < n; ++i) if (ui_rect_hit(rect(16, 176 + (int)i * 58, 94, 58, top), x, y)) {
             snprintf(s_preferred, sizeof(s_preferred), "%s", choices[i]); refresh(); return UI_KEYBOARD_CHANGED;
         }
-        if (ui_rect_hit(rect(568, 180, 92, 68, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
-        if (ui_rect_hit(rect(568, 258, 92, 68, top), x, y)) { s_raw[0] = s_preferred[0] = s_notice[0] = 0; refresh(); return UI_KEYBOARD_CHANGED; }
-        if (ui_rect_hit(rect(568, 336, 92, 68, top), x, y)) {
+        if (ui_rect_hit(rect(562, 175, 108, 78, top), x, y)) { backspace(); return UI_KEYBOARD_CHANGED; }
+        if (ui_rect_hit(rect(562, 253, 108, 78, top), x, y)) { s_raw[0] = s_preferred[0] = s_notice[0] = 0; refresh(); return UI_KEYBOARD_CHANGED; }
+        if (ui_rect_hit(rect(562, 331, 108, 78, top), x, y)) {
             s_raw[0] = s_preferred[0] = s_notice[0] = 0;
             s_edit->text[0] = 0; ui_text_edit_place(s_edit, 0); refresh(); return UI_KEYBOARD_CHANGED;
         }
-        for (int i = 0; i < 9; ++i) if (ui_rect_hit(rect(116 + (i % 3) * 150, 180 + (i / 3) * 78, 140, 68, top), x, y)) {
+        for (int i = 0; i < 9; ++i) if (ui_rect_hit(rect(111 + (i % 3) * 150, 175 + (i / 3) * 78, 150, 78, top), x, y)) {
             if (!i) {
                 if (!commit(s_page)) snprintf(s_notice, sizeof(s_notice), "请先输入拼音并选择词语");
                 return UI_KEYBOARD_CHANGED;

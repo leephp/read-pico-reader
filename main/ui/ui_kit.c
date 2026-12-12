@@ -168,8 +168,17 @@ EpdRect ui_pager_rect_at(int action,int top) {
         (EpdRect){left[action],top,width[action],50}:(EpdRect){0};
 }
 int ui_pager_hit_at(int x,int y,int top) {
-    for(int action=UI_PAGER_FIRST;action<=UI_PAGER_LAST;++action)
-        if(ui_rect_hit(ui_pager_rect_at(action,top),x,y))return action;
+    /* 视觉绘制保持 50px 高度不变，触控热区上下外扩至 80px 并平分相邻箭头缝隙。
+     * Keep the 50px painted box intact while expanding invisible hit targets to 80px tall and closing inter-arrow gaps. */
+    int y0 = top > 14 ? top - 14 : 0;
+    int y1 = top + 66;
+    if (y1 > 1216) y1 = 1216;
+    if (y < y0 || y >= y1) return UI_PAGER_NONE;
+    static const int hit_x0[] = {12, 112, 474, 572};
+    static const int hit_x1[] = {112, 210, 572, 672};
+    for (int action = UI_PAGER_FIRST; action <= UI_PAGER_LAST; ++action) {
+        if (x >= hit_x0[action] && x < hit_x1[action]) return action;
+    }
     return UI_PAGER_NONE;
 }
 EpdRect ui_pager_area(void) { return ui_pager_area_at(1006); }

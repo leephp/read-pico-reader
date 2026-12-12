@@ -32,11 +32,11 @@ int main(void) {
     assert(event.x == 210 && event.y == 310 && event.hold_ms == 100);
     assert(!feed(210, 310, 200, false, false, true, false));
     press(100, 100, 0);
-    assert(!feed(124, 100, 499, true, false, false, false));
-    assert(feed(124, 100, 500, true, false, false, false));
+    assert(!feed(136, 100, 499, true, false, false, false));
+    assert(feed(136, 100, 500, true, false, false, false));
     assert(event.type == UI_GESTURE_LONG_PRESS);
-    assert(!feed(124, 100, 900, true, false, false, false));
-    assert(feed(124, 100, 901, false, false, true, false));
+    assert(!feed(136, 100, 900, true, false, false, false));
+    assert(feed(136, 100, 901, false, false, true, false));
     assert(event.type == UI_GESTURE_CANCEL);
     const int dx[] = {-120, 120, 0, 0}, dy[] = {0, 0, -120, 120};
     const ui_gesture_type_t kinds[] = {UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GESTURE_SWIPE_D};
@@ -48,16 +48,25 @@ int main(void) {
         assert(event.type == kinds[i]);
     }
     press(100, 100, 0);
-    assert(feed(125, 100, 500, true, false, false, false)); assert(event.type == UI_GESTURE_MOVE);
+    assert(feed(137, 100, 500, true, false, false, false)); assert(event.type == UI_GESTURE_MOVE);
     assert(feed(100, 100, 600, false, false, true, false));
+    assert(event.type == UI_GESTURE_CANCEL);
+    // 静止按下后仅在抬手单帧发生 37~48px 电容质心漂移，仍按轻点提交；超过 48px 则取消。
+    // Single-frame lift-off centroid drift up to 48px from a stationary hold still emits TAP; >48px cancels.
+    press(100, 100, 0);
+    assert(!feed(104, 102, 50, true, false, false, false));
+    assert(feed(144, 100, 80, false, false, true, false));
+    assert(event.type == UI_GESTURE_TAP && event.x0 == 100 && event.y0 == 100 && event.x == 144);
+    press(100, 100, 0);
+    assert(feed(155, 100, 80, false, false, true, false));
     assert(event.type == UI_GESTURE_CANCEL);
     press(100, 100, 0);
     assert(feed(220, 220, 100, false, false, true, false)); assert(event.type == UI_GESTURE_CANCEL);
     press(100, 100, 0);
     assert(feed(219, 100, 100, false, false, true, false)); assert(event.type == UI_GESTURE_CANCEL);
     press(100, 100, 0);
-    assert(feed(117, 117, 500, true, false, false, false)); assert(event.type == UI_GESTURE_MOVE);
-    assert(feed(117, 117, 600, false, false, true, false)); assert(event.type == UI_GESTURE_CANCEL);
+    assert(feed(126, 126, 500, true, false, false, false)); assert(event.type == UI_GESTURE_MOVE);
+    assert(feed(126, 126, 600, false, false, true, false)); assert(event.type == UI_GESTURE_CANCEL);
     press(100, 100, 0);
     assert(feed(100, 100, 10, true, false, false, true)); assert(event.type == UI_GESTURE_CANCEL);
     assert(!feed(100, 100, 20, false, false, true, false));

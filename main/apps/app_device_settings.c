@@ -451,7 +451,7 @@ static void draw_system_font_picker(uint8_t *fb) {
 }
 static app_redraw_t system_font_picker_gesture(const ui_gesture_event_t *ev) {
     if(ev->type!=UI_GESTURE_TAP)return APP_REDRAW_NONE;
-    if(ui_rect_hit((EpdRect){552,202,84,56},ev->x0,ev->y0)) {
+    if(ui_rect_hit((EpdRect){538,188,112,84},ev->x0,ev->y0)) {
         s_font_picker_open=false;s_notice[0]=0;return APP_REDRAW_PAGE;
     }
     int action=ui_pager_hit_at(ev->x0,ev->y0,956);

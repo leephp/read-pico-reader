@@ -148,17 +148,16 @@ static void toc_title(uint8_t *fb, EpdRect box, int preferred_px, const char *te
 }
 
 int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
-    if (x < 100 && y >= 76 && y < 151) return BOOK_TOC_BACK;
-    if (y >= 1018 && y < 1086) {
-        if (x >= 36 && x < 136) return BOOK_TOC_SKIP_PREV;
-        if (x >= 146 && x < 258) return BOOK_TOC_PREV;
-        if (x >= 426 && x < 538) return BOOK_TOC_NEXT;
-        if (x >= 548 && x < 648) return BOOK_TOC_SKIP_NEXT;
+    if (x < 116 && y >= 64 && y < 160) return BOOK_TOC_BACK;
+    if (y >= 1006 && y < 1094) {
+        if (x >= 16 && x < 141) return BOOK_TOC_SKIP_PREV;
+        if (x >= 141 && x < 268) return BOOK_TOC_PREV;
+        if (x >= 416 && x < 543) return BOOK_TOC_NEXT;
+        if (x >= 543 && x < 668) return BOOK_TOC_SKIP_NEXT;
     }
-    if (x >= 36 && x < 648 && y >= 1100 && y < 1174) {
+    if (x >= 24 && x < 660 && y >= 1094 && y < 1188) {
         if(book_navigation_volume_count()) {
-            if(s_volume_picker||x<232)return BOOK_TOC_SELECT_VOLUME;
-            if(x<248)return -1;
+            if(s_volume_picker||x<240)return BOOK_TOC_SELECT_VOLUME;
         }
         return BOOK_TOC_JUMP;
     }
@@ -172,9 +171,9 @@ int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
 }
 
 int book_toc_jump_hit(uint16_t x, uint16_t y) {
-    if (x >= 75 && x < 330 && y >= 850 && y < 907) return BOOK_TOC_JUMP_CANCEL;
-    if (x >= 354 && x < 609 && y >= 850 && y < 907) return BOOK_TOC_JUMP_CONFIRM;
-    if (x >= 75 && x < 609 && y >= 600 && y < 711) return BOOK_TOC_JUMP_TRACK;
+    if (x >= 60 && x < 340 && y >= 838 && y < 922) return BOOK_TOC_JUMP_CANCEL;
+    if (x >= 344 && x < 624 && y >= 838 && y < 922) return BOOK_TOC_JUMP_CONFIRM;
+    if (x >= 60 && x < 624 && y >= 592 && y < 720) return BOOK_TOC_JUMP_TRACK;
     return -1;
 }
 

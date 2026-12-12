@@ -76,7 +76,8 @@ int main(void){
  // Four hit targets stay separate from the label and stop exactly before navigation, including large page counts.
  for(int a=0;a<4;++a){EpdRect r=ui_pager_rect(a);assert(r.x>=36&&r.x+r.width<=648&&r.y==1006&&r.height==50);
   for(int y=r.y;y<r.y+r.height;++y)for(int x=r.x;x<r.x+r.width;++x)assert(ui_pager_hit(x,y)==a);
-  assert(ui_pager_hit(r.x,1005)<0&&ui_pager_hit(r.x,1056)<0);
+  assert(ui_pager_hit(r.x,992)==a&&ui_pager_hit(r.x,1071)==a);
+  assert(ui_pager_hit(r.x,991)<0&&ui_pager_hit(r.x,1072)<0);
  }
  assert(ui_pager_hit(342,1031)<0&&ui_pager_hit(683,1031)<0&&ui_pager_hit(0,1031)<0);
  for(int pages=1;pages<=999;pages+=17)for(int page=0;page<pages;++page){
@@ -108,8 +109,8 @@ int main(void){
   assert(file_action_rect(0).y+76<file_pager_top());
   assert(!ui_rect_hit(file_action_rect(0),342,1020)&&!ui_rect_hit(file_action_rect(1),342,1020));
   for(int a=0;a<4;++a){EpdRect r=ui_pager_rect_at(a,1140);
-   assert(ui_pager_hit_at(r.x,1140,1140)==a&&ui_pager_hit_at(r.x,1189,1140)==a);
-   assert(ui_pager_hit_at(r.x,1139,1140)<0&&ui_pager_hit_at(r.x,1190,1140)<0);
+   assert(ui_pager_hit_at(r.x,1126,1140)==a&&ui_pager_hit_at(r.x,1205,1140)==a);
+   assert(ui_pager_hit_at(r.x,1125,1140)<0&&ui_pager_hit_at(r.x,1206,1140)<0);
    assert(ui_pager_hit_at(r.x,1031,1140)<0);
   }
   active_top=1140;memset(pixels,240,sizeof(pixels));

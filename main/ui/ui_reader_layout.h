@@ -31,6 +31,11 @@ static inline EpdRect ui_reader_header(void){return (EpdRect){0,0,684,UI_READER_
 static inline EpdRect ui_reader_back_control(void){return (EpdRect){32,80,64,64};}
 static inline EpdRect ui_reader_favorite_control(void){return (EpdRect){520,80,64,70};}
 static inline EpdRect ui_reader_fullscreen_control(void){return (EpdRect){588,80,64,70};}
+/* 不可见扩边热区：贴近左右屏边、消除收藏与全屏间的 4px 缝隙，不移动绘制图标。
+ * Invisible expanded hit boxes flush to side edges with no inter-icon gap; painted artwork stays fixed. */
+static inline EpdRect ui_reader_back_hit_rect(void){return (EpdRect){0,64,112,92};}
+static inline EpdRect ui_reader_favorite_hit_rect(void){return (EpdRect){506,64,80,92};}
+static inline EpdRect ui_reader_fullscreen_hit_rect(void){return (EpdRect){586,64,98,92};}
 static inline EpdRect ui_reader_footer(void){return (EpdRect){0,1168,684,48};}
 static inline EpdRect ui_reader_progress(void){return (EpdRect){18,1194,648,6};}
 static inline EpdRect ui_reader_fullscreen_footer(void){return (EpdRect){0,1204,684,12};}

@@ -75,6 +75,7 @@ static app_redraw_t rc_change_heading_size(app_ctx_t *ctx,unsigned size){
 """
 u+=next(line for line in ui.read_text().splitlines() if line.startswith('enum { RC_HEADING_TOP'))
 for n in ['rc_root_top','rc_done_rect','rc_tab_rect','rc_grid_rect','rc_heading_link_rect','rc_heading_align_rect','rc_heading_size_rect','rc_heading_style_rect','rc_heading_back_hit','rc_display_rect','rc_effect_rect','rc_refresh_rect','rc_auto_card','rc_interval_rect']:u+=function(n,ui)+'\n'
+for n in ['rc_hit_pad','rc_done_hit','rc_sheet_back_hit','rc_tab_hit','rc_heading_size_hit','rc_interval_hit']:u+=function(n,runtime)+'\n'
 action=function('rc_panel_action',runtime)
 a=action.index('    if(s_reader_panel==READER_PANEL_READING_DISPLAY){');b=action.index('    if(s_reader_panel==READER_PANEL_FONT_SETTINGS',a)
 display=action[a:b]

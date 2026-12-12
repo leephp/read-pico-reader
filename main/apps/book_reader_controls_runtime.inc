@@ -95,29 +95,41 @@ static app_redraw_t rc_change_heading_size(app_ctx_t *ctx, unsigned size) {
     return APP_REDRAW_PAGE;
 }
 
+static bool rc_hit_pad(EpdRect r,int px,int py,int x,int y){
+    int nx=r.x>px?r.x-px:0,ny=r.y>py?r.y-py:0;
+    return ui_rect_hit((EpdRect){nx,ny,r.width+(r.x-nx)+px,r.height+(r.y-ny)+py},(uint16_t)x,(uint16_t)y);
+}
+static bool rc_done_hit(int x,int y){return ui_rect_hit((EpdRect){24,1132,636,84},(uint16_t)x,(uint16_t)y);}
+static bool rc_sheet_back_hit(int top,int x,int y){return ui_rect_hit((EpdRect){0,top+8,116,94},(uint16_t)x,(uint16_t)y);}
+static bool rc_touch_close_hit(int x,int y){return ui_rect_hit((EpdRect){588,0,96,94},(uint16_t)x,(uint16_t)y);}
+static bool rc_touch_more_hit(int x,int y){return ui_rect_hit((EpdRect){0,0,96,94},(uint16_t)x,(uint16_t)y);}
+static bool rc_tab_hit(int i,int x,int y){return rc_hit_pad(rc_tab_rect(i),0,14,x,y);}
+static bool rc_heading_size_hit(unsigned plus,int x,int y){return rc_hit_pad(rc_heading_size_rect(plus),18,10,x,y);}
+static bool rc_interval_hit(unsigned plus,int x,int y){return rc_hit_pad(rc_interval_rect(plus),18,14,x,y);}
+
 static app_redraw_t rc_panel_action(app_ctx_t*ctx,int x,int y,bool*handled){
     *handled=false;
     if(s_view!=READING||s_clear_confirm)return APP_REDRAW_NONE;
     if(s_reader_panel==READER_PANEL_READING_LIGHT){
-        *handled=true;if(y<790||ui_rect_hit((EpdRect){32,815,64,64},x,y)||ui_rect_hit(rc_done_rect(),x,y))return rc_open(ctx,READER_PANEL_NONE);
+        *handled=true;if(y<790||rc_sheet_back_hit(790,x,y)||rc_done_hit(x,y))return rc_open(ctx,READER_PANEL_NONE);
         return APP_REDRAW_NONE;
     }
     if(s_reader_panel==READER_PANEL_TOUCH_SETTINGS||s_reader_panel==READER_PANEL_TOUCH_MORE){
         *handled=true;rc_pause_auto();
         if(s_rc_menu_slot>=0)return rc_binding_tap(ctx,x,y);
-        if(ui_rect_hit((EpdRect){608,14,64,64},x,y))return s_reader_panel==READER_PANEL_TOUCH_MORE?rc_open(ctx,READER_PANEL_TOUCH_SETTINGS):rc_to_root(ctx,2);
+        if(rc_touch_close_hit(x,y))return s_reader_panel==READER_PANEL_TOUCH_MORE?rc_open(ctx,READER_PANEL_TOUCH_SETTINGS):rc_to_root(ctx,2);
         if(s_reader_panel==READER_PANEL_TOUCH_SETTINGS){
-            if(ui_rect_hit((EpdRect){12,14,64,64},x,y))return rc_open(ctx,READER_PANEL_TOUCH_MORE);
+            if(rc_touch_more_hit(x,y))return rc_open(ctx,READER_PANEL_TOUCH_MORE);
             const unsigned slots[]={RC_TAP_CENTER,RC_HOLD,RC_BOTTOM_LEFT,RC_BOTTOM_CENTER,RC_BOTTOM_RIGHT,RC_SLOT_COUNT,RC_SLOT_COUNT+1};
-            for(unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);++i){EpdRect a=rc_touch_rect(slots[i]);if(ui_rect_hit(a,x,y)){rc_open_binding(slots[i],a);return APP_REDRAW_PAGE;}}
+            for(unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);++i){EpdRect a=rc_touch_rect(slots[i]);if(ui_rect_hit_pad(a,8,10,(uint16_t)x,(uint16_t)y)){rc_open_binding(slots[i],a);return APP_REDRAW_PAGE;}}
         }else{
-            if(ui_rect_hit(rc_done_rect(),x,y))return rc_open(ctx,READER_PANEL_TOUCH_SETTINGS);
-            for(unsigned i=0;i<11;++i)if(rc_more_slots[i]>=0&&ui_rect_hit(rc_more_rect(i),x,y)){rc_open_binding(rc_more_slots[i],rc_more_rect(i));return APP_REDRAW_PAGE;}
+            if(rc_done_hit(x,y))return rc_open(ctx,READER_PANEL_TOUCH_SETTINGS);
+            for(unsigned i=0;i<11;++i)if(rc_more_slots[i]>=0&&ui_rect_hit_pad(rc_more_rect(i),6,8,(uint16_t)x,(uint16_t)y)){rc_open_binding(rc_more_slots[i],rc_more_rect(i));return APP_REDRAW_PAGE;}
         }
         return APP_REDRAW_NONE;
     }
     if(s_reader_panel==READER_PANEL_READING_DISPLAY){
-        *handled=true;if(y<664||ui_rect_hit((EpdRect){32,689,64,64},x,y)||ui_rect_hit(rc_done_rect(),x,y))return rc_to_root(ctx,0);
+        *handled=true;if(y<664||rc_sheet_back_hit(664,x,y)||rc_done_hit(x,y))return rc_to_root(ctx,0);
         if (ui_rect_hit((EpdRect){36,780,612,82},x,y)) {
             const char *path=app_settings_book_background_path();
             s_background_level=path[0] ? app_settings_background_strength() : 0;
@@ -135,7 +147,7 @@ static app_redraw_t rc_panel_action(app_ctx_t*ctx,int x,int y,bool*handled){
         if (rc_heading_back_hit(x,y))
             return rc_to_root(ctx,0);
         for (unsigned plus = 0; plus < 2; ++plus) {
-            if (!ui_rect_hit(rc_heading_size_rect(plus),x,y)) continue;
+            if (!rc_heading_size_hit(plus,x,y)) continue;
             unsigned size = app_settings_book_heading_size();
             if (plus ? size >= APP_BOOK_HEADING_SIZE_MAX : size <= APP_BOOK_HEADING_SIZE_MIN)
                 return APP_REDRAW_NONE;
@@ -143,7 +155,7 @@ static app_redraw_t rc_panel_action(app_ctx_t*ctx,int x,int y,bool*handled){
             return rc_change_heading_size(ctx,size);
         }
         for (int i = 0; i < APP_BOOK_HEADING_ALIGN_COUNT; ++i) {
-            if (!ui_rect_hit(rc_heading_align_rect(i),x,y)) continue;
+            if (!rc_hit_pad(rc_heading_align_rect(i),4,8,x,y)) continue;
             if (i == (int)app_settings_book_heading_align()) return APP_REDRAW_NONE;
             if (!app_settings_set_book_heading_align(i)) rc_notice(ctx,"保存失败，请重试");
             else invalidate_prep();
@@ -159,24 +171,24 @@ static app_redraw_t rc_panel_action(app_ctx_t*ctx,int x,int y,bool*handled){
         return APP_REDRAW_NONE;
     }
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS&&
-       (ui_rect_hit(rc_done_rect(),x,y)||ui_rect_hit((EpdRect){32,reader_font_top()+25,64,64},x,y))){
+       (rc_done_hit(x,y)||rc_sheet_back_hit(reader_font_top(),x,y))){
         *handled=true;return s_rc_font_root?rc_to_root(ctx,0):rc_open(ctx,READER_PANEL_NONE);
     }
     if(s_reader_panel==READER_PANEL_LAYOUT_SETTINGS&&
-       (ui_rect_hit(reader_layout_back_rect(),x,y)||ui_rect_hit((EpdRect){32,525,64,64},x,y))){*handled=true;return rc_to_root(ctx,0);}
+       (ui_rect_hit((EpdRect){24,1132,636,84},(uint16_t)x,(uint16_t)y)||rc_sheet_back_hit(500,x,y))){*handled=true;return rc_to_root(ctx,0);}
     if(s_reader_panel==READER_PANEL_RULE_SETTINGS&&
-       (ui_rect_hit(rule_back_rect(),x,y)||ui_rect_hit((EpdRect){32,605,64,64},x,y))){*handled=true;return rc_to_root(ctx,0);}
+       (ui_rect_hit_pad(rule_back_rect(),12,14,(uint16_t)x,(uint16_t)y)||rc_sheet_back_hit(580,x,y))){*handled=true;return rc_to_root(ctx,0);}
     if(s_reader_panel!=READER_PANEL_REFRESH_SETTINGS)return APP_REDRAW_NONE;
     *handled=true;rc_pause_auto();
-    if(y<rc_root_top()||ui_rect_hit(rc_done_rect(),x,y))return rc_open(ctx,READER_PANEL_NONE);
-    for(int i=0;i<3;++i)if(ui_rect_hit(rc_tab_rect(i),x,y)){s_rc_tab=i;return APP_REDRAW_PAGE;}
+    if(y<rc_root_top()||rc_done_hit(x,y))return rc_open(ctx,READER_PANEL_NONE);
+    for(int i=0;i<3;++i)if(rc_tab_hit(i,x,y)){s_rc_tab=i;return APP_REDRAW_PAGE;}
     if(s_rc_tab==0){
         if (ui_rect_hit(rc_heading_link_rect(),x,y)) return rc_open(ctx,READER_PANEL_HEADING_SETTINGS);
         for(int i=0;i<4;++i)if(ui_rect_hit(rc_grid_rect(i),x,y)){
             const reader_panel_t panels[]={READER_PANEL_FONT_SETTINGS,READER_PANEL_LAYOUT_SETTINGS,READER_PANEL_READING_DISPLAY,READER_PANEL_RULE_SETTINGS};
             s_rc_font_root=true;return rc_open(ctx,panels[i]);}
     }else if(s_rc_tab==1){
-        for(int i=0;i<3;++i)if(ui_rect_hit(rc_effect_rect(i),x,y)){app_settings_set_reader_turn_effect(i);s_turns=0;invalidate_prep();return APP_REDRAW_PAGE;}
+        for(int i=0;i<3;++i)if(rc_hit_pad(rc_effect_rect(i),4,8,x,y)){app_settings_set_reader_turn_effect(i);s_turns=0;invalidate_prep();return APP_REDRAW_PAGE;}
         if(ui_rect_hit(rc_refresh_rect(),x,y)){
             static const uint8_t values[]={0,5,10,15,
                 30};
@@ -184,7 +196,7 @@ static app_redraw_t rc_panel_action(app_ctx_t*ctx,int x,int y,bool*handled){
             app_settings_set_reader_full_pages(values[(i+1)%n]);s_turns=0;return APP_REDRAW_PAGE;
         }
         if(ui_rect_hit(rc_auto_card(0),x,y))return rc_execute(ctx,RC_AUTOTURN);
-        for(unsigned plus=0;plus<2;++plus)if(ui_rect_hit(rc_interval_rect(plus),x,y)){
+        for(unsigned plus=0;plus<2;++plus)if(rc_interval_hit(plus,x,y)){
             unsigned seconds=reader_controls_seconds(app_settings_reader_controls());
             if (plus ? seconds >= READER_AUTO_MAX_SECONDS : seconds <= READER_AUTO_MIN_SECONDS)
                 return APP_REDRAW_NONE;
@@ -236,18 +248,18 @@ static int rc_hit_target(int x,int y){
         bool side=s_rc_menu_slot>=RC_SLOT_COUNT;if(!side&&y<r.y+52)return 400+(x>=r.x+r.width/2);
         return 500+(y-r.y-(side?6:54))/48;}
     if(s_reader_panel==READER_PANEL_TOUCH_SETTINGS){
-        if(ui_rect_hit((EpdRect){608,14,64,64},x,y))return 999;
-        if(ui_rect_hit((EpdRect){12,14,64,64},x,y))return 998;
-        for(unsigned i=0;i<RC_SLOT_COUNT+2;++i)if(ui_rect_hit(rc_touch_rect(i),x,y))return 100+i;
+        if(rc_touch_close_hit(x,y))return 999;
+        if(rc_touch_more_hit(x,y))return 998;
+        for(unsigned i=0;i<RC_SLOT_COUNT+2;++i)if(ui_rect_hit_pad(rc_touch_rect(i),8,10,(uint16_t)x,(uint16_t)y))return 100+i;
         return -1;
     }
     if(s_reader_panel==READER_PANEL_TOUCH_MORE){
-        if(ui_rect_hit((EpdRect){608,14,64,64},x,y)||ui_rect_hit(rc_done_rect(),x,y))return 999;
-        for(unsigned i=0;i<11;++i)if(rc_more_slots[i]>=0&&ui_rect_hit(rc_more_rect(i),x,y))return 100+i;
+        if(rc_touch_close_hit(x,y)||rc_done_hit(x,y))return 999;
+        for(unsigned i=0;i<11;++i)if(rc_more_slots[i]>=0&&ui_rect_hit_pad(rc_more_rect(i),6,8,(uint16_t)x,(uint16_t)y))return 100+i;
         return -1;
     }
     if(s_reader_panel==READER_PANEL_READING_DISPLAY){
-        if(y<750||ui_rect_hit(rc_done_rect(),x,y))return 999;
+        if(y<664||rc_sheet_back_hit(664,x,y)||rc_done_hit(x,y))return 999;
         if(ui_rect_hit((EpdRect){36,780,612,82},x,y))return 104;
         for(int i=0;i<4;++i)if(ui_rect_hit(rc_display_rect(i),x,y))return 100+i;
         return -1;
@@ -255,25 +267,25 @@ static int rc_hit_target(int x,int y){
     if (s_reader_panel == READER_PANEL_HEADING_SETTINGS) {
         if (rc_heading_back_hit(x,y)) return 999;
         for (unsigned plus = 0; plus < 2; ++plus)
-            if (ui_rect_hit(rc_heading_size_rect(plus),x,y)) return 20+(int)plus;
+            if (rc_heading_size_hit(plus,x,y)) return 20+(int)plus;
         for (int i = 0; i < APP_BOOK_HEADING_ALIGN_COUNT; ++i)
-            if (ui_rect_hit(rc_heading_align_rect(i),x,y)) return 10+i;
+            if (ui_rect_hit_pad(rc_heading_align_rect(i),4,8,(uint16_t)x,(uint16_t)y)) return 10+i;
         for (int i = 0; i < APP_BOOK_HEADING_COUNT; ++i)
             if (ui_rect_hit(rc_heading_style_rect(i),x,y)) return 100+i;
         return -1;
     }
-    if(s_reader_panel==READER_PANEL_READING_LIGHT){if(y<876||ui_rect_hit(rc_done_rect(),x,y))return 999;return -1;}
+    if(s_reader_panel==READER_PANEL_READING_LIGHT){if(y<790||rc_sheet_back_hit(790,x,y)||rc_done_hit(x,y))return 999;return -1;}
     if(s_reader_panel==READER_PANEL_REFRESH_SETTINGS){
-        if(y<rc_root_top()||ui_rect_hit(rc_done_rect(),x,y))return 999;
-        for(int i=0;i<3;++i)if(ui_rect_hit(rc_tab_rect(i),x,y))return 10+i;
+        if(y<rc_root_top()||rc_done_hit(x,y))return 999;
+        for(int i=0;i<3;++i)if(rc_tab_hit(i,x,y))return 10+i;
         if(s_rc_tab==0){
             if (ui_rect_hit(rc_heading_link_rect(),x,y)) return 104;
             for(int i=0;i<4;++i)if(ui_rect_hit(rc_grid_rect(i),x,y))return 100+i;
         }
-        if(s_rc_tab==1){for(int i=0;i<3;++i)if(ui_rect_hit(rc_effect_rect(i),x,y))return 100+i;
+        if(s_rc_tab==1){for(int i=0;i<3;++i)if(ui_rect_hit_pad(rc_effect_rect(i),4,8,(uint16_t)x,(uint16_t)y))return 100+i;
             if(ui_rect_hit(rc_refresh_rect(),x,y))return 110;
             if(ui_rect_hit(rc_auto_card(0),x,y))return 111;
-            for(unsigned i=0;i<2;++i)if(ui_rect_hit(rc_interval_rect(i),x,y))return 112+i;}
+            for(unsigned i=0;i<2;++i)if(rc_interval_hit(i,x,y))return 112+i;}
         if(s_rc_tab==2){for(int i=0;i<3;++i)if(ui_rect_hit((EpdRect){36,746+i*132,612,110},x,y))return 100+i;}
         return -1;
     }
@@ -287,7 +299,11 @@ static app_redraw_t rc_gesture(app_ctx_t*ctx,const ui_gesture_event_t*ev,bool*ha
     if(rc_custom_modal()){
         *handled=true;rc_pause_auto();
         if(ev->type==UI_GESTURE_PRESS){s_rc_press_target=rc_hit_target(ev->x0,ev->y0);return APP_REDRAW_NONE;}
-        if(ev->type==UI_GESTURE_TAP){int end=rc_hit_target(ev->x,ev->y);if(end>=0&&end==s_rc_press_target){bool used;return rc_panel_action(ctx,ev->x,ev->y,&used);}}
+        if(ev->type==UI_GESTURE_TAP&&s_rc_press_target>=0){
+            int end=rc_hit_target(ev->x,ev->y);
+            bool near_origin=end<0&&abs((int)ev->x-ev->x0)<=18&&abs((int)ev->y-ev->y0)<=18;
+            if(end==s_rc_press_target||near_origin){bool used;return rc_panel_action(ctx,ev->x0,ev->y0,&used);}
+        }
         return APP_REDRAW_NONE;
     }
     if(s_view!=READING||!s_text||s_clear_confirm||s_scan_pending||ctx->consumed||

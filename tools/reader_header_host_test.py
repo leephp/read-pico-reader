@@ -82,13 +82,21 @@ int main(void){
  }
  s_reader_fullscreen=false;mode_fail=true;s_reader_tap.pending=true;
  assert(reader_header_action(&ctx,620,114,&handled)==APP_REDRAW_NONE&&handled&&!s_reader_fullscreen&&!s_reader_tap.pending&&saves==2);mode_fail=false;
- for(int x=584;x<588;++x)assert(reader_header_action(&ctx,x,114,&handled)==APP_REDRAW_NONE&&!handled);
+ // 收藏与全屏触控区在 x=586 无缝衔接且互不重叠，消除原 4px 死区。
+ // Favorite and fullscreen hit areas meet seamlessly at x=586 without overlap, eliminating the 4px dead gap.
+ assert(ui_reader_favorite_hit_rect().x+ui_reader_favorite_hit_rect().width==ui_reader_fullscreen_hit_rect().x);
+ assert(reader_header_action(&ctx,585,114,&handled)==APP_REDRAW_AREA&&handled&&s_reader_favorite);
+ assert(reader_header_action(&ctx,585,114,&handled)==APP_REDRAW_AREA&&handled&&!s_reader_favorite);
+ s_reader_fullscreen=false;
+ assert(reader_header_action(&ctx,586,114,&handled)==APP_REDRAW_FULL&&handled&&s_reader_fullscreen);
+ s_reader_fullscreen=false;
+ saves=2;sorts=2;paints=2;
 
  save_fail=true;assert(reader_header_action(&ctx,552,114,&handled)==APP_REDRAW_PAGE&&handled);
  assert(!s_reader_favorite&&!s_shelf[0].favorite&&sorts==2&&paints==2&&s_reader_notice_until==2800&&s_reader_notice[0]);save_fail=false;
  assert(reader_header_action(&ctx,58,114,&handled)==APP_REDRAW_PAGE&&handled&&returns==1);
  assert(reader_header_action(&ctx,342,114,&handled)==APP_REDRAW_NONE&&!handled);
- for(int y=0;y<176;++y)if(y<80||y>=150)assert(reader_header_action(&ctx,620,y,&handled)==APP_REDRAW_NONE&&!handled);
+ for(int y=0;y<176;++y)if(y<64||y>=156)assert(reader_header_action(&ctx,620,y,&handled)==APP_REDRAW_NONE&&!handled);
  s_reader_fullscreen=true;assert(reader_header_action(&ctx,620,114,&handled)==APP_REDRAW_NONE&&!handled);s_reader_fullscreen=false;
  s_reader_panel=READER_PANEL_FONT_SETTINGS;assert(reader_header_action(&ctx,58,114,&handled)==APP_REDRAW_NONE&&!handled);assert(reader_header_action(&ctx,620,114,&handled)==APP_REDRAW_NONE&&!handled);
  s_reader_panel=READER_PANEL_NONE;s_clear_confirm=true;assert(reader_header_action(&ctx,620,114,&handled)==APP_REDRAW_NONE&&!handled);s_clear_confirm=false;

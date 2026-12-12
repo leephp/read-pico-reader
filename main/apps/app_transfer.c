@@ -691,9 +691,11 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
     int old = s_pressed;
     int origin = provisioning_hit(ev->x0, ev->y0);
     s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
-    bool action = ev->type == UI_GESTURE_TAP && old >= 0 && old == origin && provisioning_hit(ev->x, ev->y) == origin;
     EpdRect old_rect = s_view == TRANSFER_PASSWORD ? password_control_rect(old >= 0 ? old : origin >= 0 ? origin : 0)
                                                   : network_control_rect(old >= 0 ? old : origin >= 0 ? origin : 0);
+    int end_hit = provisioning_hit(ev->x, ev->y);
+    bool release_ok = end_hit == origin || (end_hit < 0 && ui_rect_hit_pad(old_rect, 18, 18, ev->x, ev->y));
+    bool action = ev->type == UI_GESTURE_TAP && old >= 0 && old == origin && release_ok;
     if (action) {
         if (s_cover_wifi_only && origin == 6 && s_status.network_ready) {
             return_from_wifi_setup(ctx, true);

@@ -1606,6 +1606,8 @@ static int leaves(void) {
 }
 static EpdRect shelf_manage_rect(void) { return (EpdRect){420,94,92,54}; }
 static EpdRect shelf_sort_rect(void) { return (EpdRect){524,94,124,54}; }
+static bool shelf_manage_hit(uint16_t x, uint16_t y) { return ui_rect_hit((EpdRect){410,78,108,82}, x, y); }
+static bool shelf_sort_hit(uint16_t x, uint16_t y) { return ui_rect_hit((EpdRect){518,78,150,82}, x, y); }
 static EpdRect shelf_pager_group_rect(int page,int pages) {
     char label[64];snprintf(label,sizeof(label),"%02d/%02d",page+1,pages);
     int width=ui_text_fixed_width_px(32,label);
@@ -1687,6 +1689,22 @@ static void draw_shelf_header_button(uint8_t *fb,EpdRect r,bool sorting) {
 static EpdRect shelf_search_clear_rect(int page,int pages) {
     EpdRect r=shelf_search_rect(page,pages);r.width=40;return r;
 }
+static bool shelf_search_clear_hit(int page,int pages,uint16_t x,uint16_t y) {
+    EpdRect r=shelf_search_clear_rect(page,pages);
+    int x0=r.x>227?r.x-16:211;
+    int x1=r.x+r.width+8;
+    int y0=r.y>14?r.y-14:0;
+    int y1=r.y+r.height+16;
+    return (int)x>=x0&&(int)x<x1&&(int)y>=y0&&(int)y<y1;
+}
+static bool shelf_search_hit(int page,int pages,uint16_t x,uint16_t y) {
+    EpdRect r=shelf_search_rect(page,pages);
+    int x0=r.x>219?r.x-8:211;
+    int x1=r.x+r.width+10;
+    int y0=r.y>14?r.y-14:0;
+    int y1=r.y+r.height+16;
+    return (int)x>=x0&&(int)x<x1&&(int)y>=y0&&(int)y<y1;
+}
 static void draw_shelf_search_button(uint8_t *fb,int page,int pages) {
     EpdRect r=shelf_search_rect(page,pages);int offset=(s_pressed_control==112||s_pressed_control==113)?2:0;
     int search_width=r.width-49;
@@ -1743,7 +1761,7 @@ static bool shelf_pager_release_hit(int action, int x, int y) {
     int end = ui_pager_hit(x, y);
     if (end >= 0) return end == action;
     EpdRect hit = ui_pager_rect(action);
-    hit.x -= 8; hit.y -= 8; hit.width += 16; hit.height += 16;
+    hit.x -= 18; hit.y -= 20; hit.width += 36; hit.height += 40;
     return ui_rect_hit(hit, x, y);
 }
 static bool shelf_pager_event(app_ctx_t *ctx, const ui_gesture_event_t *ev, app_redraw_t *redraw) {
@@ -7322,7 +7340,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         bool picker = s_reader_panel == READER_PANEL_KEY_PICKER;
         if(!picker&&ui_rect_hit((EpdRect){36,752,612,48},x,y))return apply_reader_option(ctx,0);
         if (y < 270) s_reader_panel = READER_PANEL_NONE;
-        else if (ui_rect_hit((EpdRect){36, 299, 56, 56}, x, y) || ui_rect_hit((EpdRect){36, 1141, 612, 58}, x, y))
+        else if (ui_rect_hit((EpdRect){0, 280, 116, 94}, x, y) || ui_rect_hit((EpdRect){24, 1132, 636, 84}, x, y))
             s_reader_panel = picker ? READER_PANEL_KEY_SETTINGS : READER_PANEL_REFRESH_SETTINGS;
         else if (picker) {
             for (int i = 0; i < APP_READER_KEY_COUNT; ++i) if (ui_rect_hit((EpdRect){36, 390 + i * 94, 612, 78}, x, y)) {
@@ -7360,8 +7378,8 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
     }
     if (s_reader_panel == READER_PANEL_TURN_SETTINGS) {
         if (y < 270) s_reader_panel = READER_PANEL_NONE;
-        else if (ui_rect_hit((EpdRect){36, 299, 56, 56}, x, y)) s_reader_panel = READER_PANEL_REFRESH_SETTINGS;
-        else if (ui_rect_hit((EpdRect){36, 1141, 612, 58}, x, y)) s_reader_panel = READER_PANEL_REFRESH_SETTINGS;
+        else if (ui_rect_hit((EpdRect){0, 280, 116, 94}, x, y)) s_reader_panel = READER_PANEL_REFRESH_SETTINGS;
+        else if (ui_rect_hit((EpdRect){24, 1132, 636, 84}, x, y)) s_reader_panel = READER_PANEL_REFRESH_SETTINGS;
         else {
             for (int i = 0; i < 2; ++i) {
                 if (!ui_rect_hit((EpdRect){36, 370 + i * 322, 612, 292}, x, y)) continue;
@@ -7400,7 +7418,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         EpdRect size = reader_slider_rect(0);
         EpdRect font = s_font_card;
         EpdRect bookfont = s_bookfont_card;
-        if (ui_rect_hit((EpdRect){36, 1141, 612, 58}, x, y)) {
+        if (ui_rect_hit((EpdRect){24, 1132, 636, 84}, x, y)) {
             s_reader_panel = READER_PANEL_NONE;
             invalidate_prep(); return APP_REDRAW_PAGE;
         }
@@ -7462,7 +7480,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
     }
     if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) {
         const int top = 500;
-        EpdRect back_icon = {36, top + 29, 56, 56};
+        EpdRect back_icon = {0, top + 8, 116, 94};
         EpdRect back_button = reader_layout_back_rect();
         if (ui_rect_hit(back_icon, x, y) || ui_rect_hit(back_button, x, y)) {
             s_reader_slider = -1;
@@ -7935,16 +7953,16 @@ static app_redraw_t reader_header_action(app_ctx_t *ctx,uint16_t x,uint16_t y,bo
     *handled=false;
     if(s_reader_fullscreen||s_clear_confirm||s_footnote_note>=0||
        (s_reader_panel!=READER_PANEL_NONE&&s_reader_panel!=READER_PANEL_TOOLS))return APP_REDRAW_NONE;
-    if(ui_rect_hit(ui_reader_back_control(),x,y)){
+    if(ui_rect_hit(ui_reader_back_hit_rect(),x,y)){
         *handled=true;s_reader_tap.pending=false;
         return reader_return(ctx);
     }
-    if(ui_rect_hit(ui_reader_fullscreen_control(),x,y)) {
+    if(ui_rect_hit(ui_reader_fullscreen_hit_rect(),x,y)) {
         *handled=true;s_reader_tap.pending=false;
         return toggle_reader_fullscreen(ctx);
     }
     EpdRect favorite=ui_reader_favorite_control();
-    if(!ui_rect_hit(favorite,x,y))return APP_REDRAW_NONE;
+    if(!ui_rect_hit(ui_reader_favorite_hit_rect(),x,y))return APP_REDRAW_NONE;
     *handled=true;s_reader_tap.pending=false;
     bool next=!s_reader_favorite;
     if(!favorite_save(s_path,next)){
@@ -8138,17 +8156,17 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         if (s_view == SHELF) {
             int tab = ui_nav_hit(x, y);
             if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
-            if(s_query[0]&&ui_rect_hit(shelf_search_clear_rect(ctx->leaf,leaves()),x,y))return shelf_search_clear(ctx);
-            if(ui_rect_hit(shelf_search_rect(ctx->leaf,leaves()),x,y)){search_begin();return APP_REDRAW_PAGE;}
+            if(s_query[0]&&shelf_search_clear_hit(ctx->leaf,leaves(),x,y))return shelf_search_clear(ctx);
+            if(shelf_search_hit(ctx->leaf,leaves(),x,y)){search_begin();return APP_REDRAW_PAGE;}
             int pager=ui_pager_hit(x,y);
             if(pager>=0)return shelf_turn_page(ctx,ui_pager_target(pager,ctx->leaf,leaves())-ctx->leaf);
         }
-        if(s_view==SHELF&&ui_rect_hit(shelf_sort_rect(),x,y)){
+        if(s_view==SHELF&&shelf_sort_hit(x,y)){
             s_sort_menu=true;s_category_menu=false;
             s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
             return APP_REDRAW_PAGE;
         }
-        if (s_view == SHELF && ui_rect_hit(shelf_manage_rect(), x, y)) {
+        if (s_view == SHELF && shelf_manage_hit(x, y)) {
             clear_selection();
             s_batch_confirm = false;
             s_batch_message[0] = 0;
@@ -8405,11 +8423,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
     if (s_view == BULK) return bulk_control_at(ctx, x, y, rect);
     if (s_view == MANAGE) {
         *rect = manage_back_rect();
-        if (ui_rect_hit(*rect, x, y)) return 711;
+        if (ui_rect_hit_pad(*rect, 14, 14, x, y)) return 711;
     }
     if (s_view == IMPORT) {
         *rect = (EpdRect){36, 79, 58, 58};
-        if (ui_rect_hit(*rect, x, y)) return 700;
+        if (ui_nav_back_hit(36, 79, x, y)) return 700;
         for (int i = 0; i < 5; ++i) {
             *rect = import_rect(i);
             if (ui_rect_hit(*rect, x, y)) return 701 + i;
@@ -8454,10 +8472,10 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
         *rect = ui_bar_rect(i, 3);
         if (ui_rect_hit(*rect, x, y)) return 100 + i;
     }
-    if (s_view == SHELF && ui_rect_hit(shelf_manage_rect(), x, y)) { *rect = shelf_manage_rect(); return 114; }
-    if(s_view==SHELF&&ui_rect_hit(shelf_sort_rect(),x,y)){*rect=shelf_sort_rect();return 115;}
-    if(s_view==SHELF&&s_query[0]&&ui_rect_hit(shelf_search_clear_rect(ctx->leaf,leaves()),x,y)){*rect=shelf_search_clear_rect(ctx->leaf,leaves());return 113;}
-    if(s_view==SHELF&&ui_rect_hit(shelf_search_rect(ctx->leaf,leaves()),x,y)){*rect=shelf_search_rect(ctx->leaf,leaves());return 112;}
+    if (s_view == SHELF && shelf_manage_hit(x, y)) { *rect = shelf_manage_rect(); return 114; }
+    if(s_view==SHELF&&shelf_sort_hit(x,y)){*rect=shelf_sort_rect();return 115;}
+    if(s_view==SHELF&&s_query[0]&&shelf_search_clear_hit(ctx->leaf,leaves(),x,y)){*rect=shelf_search_clear_rect(ctx->leaf,leaves());return 113;}
+    if(s_view==SHELF&&shelf_search_hit(ctx->leaf,leaves(),x,y)){*rect=shelf_search_rect(ctx->leaf,leaves());return 112;}
     if (s_view == SHELF) {
         for (int i = UI_PAGER_FIRST; i <= UI_PAGER_LAST; ++i) {
             *rect = i==UI_PAGER_PREVIOUS?shelf_page_arrow_rect(-1):i==UI_PAGER_NEXT?shelf_page_arrow_rect(1):ui_pager_rect(i);
@@ -8537,13 +8555,16 @@ static app_redraw_t reader_chapter_jump_gesture(app_ctx_t *ctx,const ui_gesture_
         *handled=true;
         if(ev->type==UI_GESTURE_TAP){
             int start=reader_chapter_jump_hit(ev->x0,ev->y0);
-            if(start>=0&&start==reader_chapter_jump_hit(ev->x,ev->y))
+            int end=reader_chapter_jump_hit(ev->x,ev->y);
+            bool near_origin=end<0&&abs((int)ev->x-ev->x0)<=18&&abs((int)ev->y-ev->y0)<=18;
+            if(start>=0&&(start==end||near_origin))
                 return reader_chapter_jump_action(ctx,ev->x0,ev->y0);
         }
         return APP_REDRAW_NONE;
     }
     if(reader_chapter_undo_visible()&&ev->type==UI_GESTURE_TAP&&
-       ui_rect_hit(reader_chapter_undo_rect(),ev->x0,ev->y0)&&ui_rect_hit(reader_chapter_undo_rect(),ev->x,ev->y)){
+       ui_rect_hit_pad(reader_chapter_undo_rect(),12,14,ev->x0,ev->y0)&&
+       ui_rect_hit_pad(reader_chapter_undo_rect(),18,18,ev->x,ev->y)){
         *handled=true;return reader_chapter_jump_commit(ctx,0,true);
     }
     return APP_REDRAW_NONE;
@@ -8864,7 +8885,8 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         if (ev->type == UI_GESTURE_TAP) {
             int start = book_toc_hit(ev->x0, ev->y0, ctx->leaf, book_navigation_count());
             int end = book_toc_hit(ev->x, ev->y, ctx->leaf, book_navigation_count());
-            if (start != -1 && start == end) return action_at(ctx, ev->x0, ev->y0);
+            bool near_origin = end == -1 && abs((int)ev->x - ev->x0) <= 18 && abs((int)ev->y - ev->y0) <= 18;
+            if (start != -1 && (start == end || near_origin)) return action_at(ctx, ev->x0, ev->y0);
         }
         if (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D) {
             int next = ctx->leaf + (ev->type == UI_GESTURE_SWIPE_U ? 1 : -1);
@@ -8953,7 +8975,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         }
     }
     if (ev->type == UI_GESTURE_TAP && !shelf_waiting_for_index()) {
-        if (start >= 0 && start == end) {
+        bool release_ok = (start == end) ||
+            (end < 0 && start_rect.width > 0 && ui_rect_hit_pad(start_rect, 18, 18, ev->x, ev->y));
+        if (start >= 0 && release_ok) {
             // 确认点开后只推封面上移，开书再释放缓存。/ Lift only on a confirmed tap, before opening releases the cover.
             if (s_view == SHELF && s_presented_view == SHELF && !s_shelf_page_pending &&
                 start < shelf_rows() && !s_shelf[ctx->leaf * shelf_rows() + start].removed) {
