@@ -124,6 +124,14 @@ uint16_t pico_soc_cv_advance(uint16_t start_permille, uint32_t elapsed_ms) {
     return soc > 990U ? 990U : soc;
 }
 
+static uint16_t active_discharge_ocv_permille(uint16_t mv) {
+    /* Compensate ESP32-S3 awake active IR drop (~50 mV) without touching low-voltage safety (<=3450 mV). */
+    if (!mv_valid(mv)) return 0;
+    if (mv <= 3450U) return pico_ocv_to_permille(mv);
+    const uint16_t comp = (uint16_t)(mv + PICO_SOC_ACTIVE_LOAD_COMP_MV);
+    return pico_ocv_to_permille(comp);
+}
+
 static uint16_t charging_voltage_permille(uint16_t mv, uint16_t offset_mv) {
     if (!mv_valid(mv)) return 0;
     const uint16_t offset = active_chg_offset(offset_mv);
@@ -311,7 +319,7 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
                 if (chg_target > next_shown) {
                     next_shown = chg_target < max_soc ? chg_target : max_soc;
                 }
-                if (was_powered && mv >= 4160U && next_shown < 990U) {
+                if (was_powered && mv >= 4100U && next_shown < 990U) {
                     const uint32_t cc_used_ms = (uint32_t)(next_shown - s->shown) * step_ms;
                     const uint32_t cv_ms = gap > cc_used_ms ? (gap - cc_used_ms) : 0U;
                     if (cv_ms > 0U) {
@@ -320,6 +328,8 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
                     }
                 }
                 s->shown = next_shown;
+                s->chg_peak_mv = mv;
+                s->chg_peak_ms = now;
             }
             reset_mv_window(s, mv, now);
             s->powered = true;
@@ -331,7 +341,7 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
             return s->shown;
         }
         if (mv_valid(mv) && !low) {
-            uint16_t ocv = pico_ocv_to_permille(mv);
+            uint16_t ocv = active_discharge_ocv_permille(mv);
             if (ocv < s->shown || ocv > s->shown + 120U) s->shown = ocv;
             reset_mv_window(s, mv, now);
             s->pre_charge_mv = mv;
@@ -352,13 +362,18 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
         s->count = s->next = 0;
         s->budget_ms = 0;
         s->cv_accum_ms = 0;
+        s->chg_peak_mv = 0;
+        s->chg_peak_ms = now;
         reset_mv_window(s, 0, now);
         if (powered) {
             /* Request fresh ADC sample ~4s after plug-in once LY4566-420 charge current stabilizes. */
             s->sample_pending = true;
             s->sample_due_ms = now + 4000U;
-            if (s->pre_charge_valid) {
+            /* Only calibrate CC polarization when plugging in below CV (<80% & <3980 mV). */
+            if (s->pre_charge_valid && s->shown < 800U && s->pre_charge_mv < 3980U) {
                 s->chg_offset_cal = false;
+            } else {
+                s->chg_offset_cal = true;
             }
         } else {
             /* Unplugged: invalidate rested baseline until 30s relaxation completes; sample at 25s. */
@@ -409,7 +424,9 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
             const bool jumped = (since_plug >= 3000U && mv > (uint16_t)(s->pre_charge_mv + 20U));
             const bool timed_out = (since_plug >= 35000U);
             if (jumped || timed_out) {
-                uint16_t v_ref = s->pre_charge_mv;
+                uint16_t v_ref = s->pre_charge_mv > 3450U
+                    ? (uint16_t)(s->pre_charge_mv + PICO_SOC_ACTIVE_LOAD_COMP_MV)
+                    : s->pre_charge_mv;
                 const uint16_t expected_ocv = pico_permille_to_ocv(s->shown);
                 if (expected_ocv > 100U && v_ref < (uint16_t)(expected_ocv - 100U)) {
                     v_ref = expected_ocv;
@@ -419,10 +436,18 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
                 if (delta > PICO_SOC_CHG_OFFSET_MAX_MV) delta = PICO_SOC_CHG_OFFSET_MAX_MV;
                 s->chg_offset_mv = delta;
                 s->chg_offset_cal = true;
+                s->chg_peak_mv = mv;
+                s->chg_peak_ms = now;
                 reset_mv_window(s, mv, now);
             }
         }
         const uint16_t mv_med = push_mv_sample(s, mv, now);
+        if (mv_med != 0) {
+            if (s->chg_peak_mv == 0 || mv_med > (uint16_t)(s->chg_peak_mv + 8U)) {
+                s->chg_peak_mv = mv_med;
+                s->chg_peak_ms = now;
+            }
+        }
 
         /* Track small genuine PMU raw SOC increments; reject huge unverified CW32 rebase jumps. */
         if (raw > s->shown && (uint16_t)(raw - s->shown) <= 40U) {
@@ -441,6 +466,9 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
             const uint32_t cc_step_ms = pico_soc_cc_step_ms(eff_off);
             const uint32_t dt_step = elapsed > 10000U ? 10000U : elapsed;
             const uint16_t chg_target = charging_voltage_permille(mv_med, eff_off);
+            const bool cv_plateau = (mv_med >= 4160U) ||
+                                    (mv_med >= 4090U && s->chg_peak_mv != 0 &&
+                                     (uint32_t)(now - s->chg_peak_ms) >= 120000U);
             if (chg_target > s->shown && s->shown < 990U) {
                 const uint16_t cap = chg_target > 990U ? 990U : chg_target;
                 s->budget_ms += dt_step;
@@ -451,8 +479,8 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
                     s->shown = (uint16_t)(s->shown + (diff < step ? diff : step));
                 }
                 s->cv_accum_ms = 0;
-            } else if (mv_med >= 4160U && s->shown < 990U) {
-                /* CV taper: current decays exponentially at ~4.16-4.20V; advance smoothly up to 99%. */
+            } else if (cv_plateau && s->shown < 990U) {
+                /* CV taper: current decays exponentially on the voltage plateau; advance smoothly up to 99%. */
                 s->cv_accum_ms += dt_step;
                 while (s->shown < 990U) {
                     const uint32_t cv_step = cv_step_ms_for(s->shown);
@@ -509,7 +537,7 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
         return s->shown;
     }
 
-    const uint16_t target = mv_med != 0 ? pico_ocv_to_permille(mv_med) : raw_med;
+    const uint16_t target = mv_med != 0 ? active_discharge_ocv_permille(mv_med) : raw_med;
     if (target > s->shown) {
         /* Stay monotonically non-increasing while unplugged unless there is a large genuine recovery
          * (e.g., recovering from an unseeded pre-boot heavy load or warming up from cold). */
@@ -531,14 +559,16 @@ uint16_t pico_soc_gauge_update(pico_soc_filter_t *s, uint16_t raw, uint16_t mv,
         return s->shown;
     }
 
-    /* Bounded smooth descent across the full range: 1‰/s at >=85% or <20%, 1‰/3s in flat mid-range. */
-    const uint32_t per_permille_ms = (s->shown >= 850U || s->shown < 200U) ? 1000U : 3000U;
-    s->budget_ms += elapsed > 2000U ? 2000U : elapsed;
+    /* Physically bounded discharge rate: 1‰/20s (~0.3%/min) in normal range, 1‰/10s if >10% above target,
+     * 1‰/4s below 20%; real low voltage (<=3450 mV) bypasses immediately above. */
+    const uint16_t delta_down = (uint16_t)(s->shown - target);
+    const uint32_t per_permille_ms = (s->shown < 200U) ? 4000U
+                                   : (delta_down >= 100U ? 10000U : 20000U);
+    s->budget_ms += elapsed > 10000U ? 10000U : elapsed;
     uint16_t step = (uint16_t)(s->budget_ms / per_permille_ms);
     s->budget_ms %= per_permille_ms;
     if (step > 0U) {
-        uint16_t diff = (uint16_t)(s->shown - target);
-        s->shown = (uint16_t)(s->shown - (diff < step ? diff : step));
+        s->shown = (uint16_t)(s->shown - (delta_down < step ? delta_down : step));
     }
     return s->shown;
 }

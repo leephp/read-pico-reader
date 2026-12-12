@@ -32,23 +32,24 @@ int main(void) {
         assert(diff <= 10);
     }
 
-    /* 2. Fast-charger dynamic polarization calibration (240 mV jump), stale pre-plug
+    /* 2. Fast-charger dynamic polarization calibration (240 mV above unloaded OCV), stale pre-plug
      *    rejection, active PMU sample scheduling, physical CC rate limit, and CV taper. */
     pico_soc_filter_t s;
     memset(&s, 0, sizeof(s));
-    pico_soc_gauge_seed(&s, 350, 3735, false, 0);
-    /* Plug in at t=1000 while PMU still returns stale pre-plug 3735 mV for 4 seconds. */
-    assert(pico_soc_gauge_update(&s, 350, 3735, true, false, false, 1000) == 350);
+    /* Awake raw mv=3685 (+50 mV active load comp -> 3735 mV OCV = 350‰). */
+    pico_soc_gauge_seed(&s, 350, 3685, false, 0);
+    /* Plug in at t=1000 while PMU still returns stale pre-plug 3685 mV for 4 seconds. */
+    assert(pico_soc_gauge_update(&s, 350, 3685, true, false, false, 1000) == 350);
     assert(!pico_soc_gauge_take_sample_request(&s, 4000));
     /* At t=5000 (+4s after plug-in), active PMU battery sample request triggers once. */
     assert(pico_soc_gauge_take_sample_request(&s, 5000));
     assert(!pico_soc_gauge_take_sample_request(&s, 6000));
     /* Still stale at t=2000..4000 -> must NOT calibrate yet or jump! */
     for (uint32_t t = 2000; t <= 4000; t += 1000) {
-        assert(pico_soc_gauge_update(&s, 350, 3735, true, false, false, t) == 350);
+        assert(pico_soc_gauge_update(&s, 350, 3685, true, false, false, t) == 350);
     }
     assert(!s.chg_offset_cal);
-    /* Fresh post-plug sample arrives at t=5000: mv jumps +240 mV (3735 -> 3975 mV). */
+    /* Fresh post-plug sample arrives at t=5000: mv=3975 mV (3975 - (3685+50) = 240 mV!). */
     assert(pico_soc_gauge_update(&s, 350, 3975, true, false, false, 5000) == 350);
     assert(s.chg_offset_cal);
     assert(pico_soc_gauge_get_chg_offset(&s) == 240);
@@ -81,7 +82,7 @@ int main(void) {
 
     /* 3. Slow PC USB charger (0.5A, +70 mV polarization): must NOT stall under a fixed 110 mV offset! */
     memset(&s, 0, sizeof(s));
-    pico_soc_gauge_seed(&s, 400, 3753, false, 0);
+    pico_soc_gauge_seed(&s, 400, 3703, false, 0);
     assert(pico_soc_gauge_update(&s, 400, 3823, true, false, false, 1000) == 400);
     for (t = 2000; t <= 5000; t += 1000) {
         assert(pico_soc_gauge_update(&s, 400, 3823, true, false, false, t) == 400);
@@ -95,9 +96,37 @@ int main(void) {
     }
     assert(s.shown >= 470 && s.shown <= 490);
 
+    /* 3b. High-SOC plug-in (>=80% / >=3980 mV) must NOT pollute persisted CC offset, and
+     *     adaptive CV plateau works even when ADC tops out at 4100 mV! */
+    memset(&s, 0, sizeof(s));
+    pico_soc_gauge_seed(&s, 920, 4060, false, 0);
+    pico_soc_gauge_set_chg_offset(&s, 200);
+    /* Plug in at 92%: mv only rises 4060 -> 4100 (+40 mV); must keep learned 200 mV, NOT overwrite to 60! */
+    for (t = 1000; t <= 20000; t += 1000) {
+        (void)pico_soc_gauge_update(&s, 920, 4100, true, false, false, t);
+    }
+    assert(pico_soc_gauge_get_chg_offset(&s) == 200);
+    /* Stays flat at 4100 mV for >2 min -> adaptive CV plateau engages and advances smoothly toward 990‰! */
+    for (unsigned sec = 0; sec < 600; ++sec) {
+        t += 1000;
+        (void)pico_soc_gauge_update(&s, 920, 4100, true, false, false, t);
+    }
+    assert(s.shown > 930 && s.shown <= 990);
+
+    /* 3c. Post-unplug at 100% with real awake voltage 4085 mV: must NOT plunge 1% every 10s! */
+    memset(&s, 0, sizeof(s));
+    pico_soc_gauge_seed(&s, 1000, 4100, true, 0);
+    /* Unplug at t=1000; awake voltage settles to 4085 mV (+50 comp = 4135 mV -> ~963‰). */
+    assert(pico_soc_gauge_update(&s, 960, 4085, false, false, false, 1000) == 1000);
+    /* Over the first 90s unplugged (30s hold + 60s), drops at most 3‰ (stays >= 997‰ = 100%), NOT 92%! */
+    for (t = 2000; t <= 91000; t += 1000) {
+        (void)pico_soc_gauge_update(&s, 960, 4085, false, false, false, t);
+    }
+    assert(s.shown >= 995 && s.shown <= 1000);
+
     /* 4. Brief unplug (<30s) + replug with spurious CW32 raw rebase jump: keeps calibrated offset and rejects jump! */
     memset(&s, 0, sizeof(s));
-    pico_soc_gauge_seed(&s, 500, 3788, false, 0);
+    pico_soc_gauge_seed(&s, 500, 3738, false, 0);
     for (t = 1000; t <= 6000; t += 1000) {
         (void)pico_soc_gauge_update(&s, 500, 4008, true, false, false, t);
     }
@@ -126,57 +155,63 @@ int main(void) {
 
     /* 6. Discharging under heavy Wi-Fi load sag: must NOT drop into sag pit or lock low! */
     memset(&s, 0, sizeof(s));
-    pico_soc_gauge_seed(&s, 700, 3890, false, 0);
+    pico_soc_gauge_seed(&s, 700, 3840, false, 0);
     s.load_mask = PICO_SOC_LOAD_WIFI;
     for (uint32_t ms = 1000; ms <= 60000; ms += 1000) {
-        assert(pico_soc_gauge_update(&s, 420, 3760, false, false, false, ms) == 700);
+        assert(pico_soc_gauge_update(&s, 420, 3710, false, false, false, ms) == 700);
     }
     s.load_mask = 0;
     for (uint32_t ms = 61000; ms <= 80000; ms += 1000) {
-        assert(pico_soc_gauge_update(&s, 420, 3860, false, false, false, ms) == 700);
+        assert(pico_soc_gauge_update(&s, 420, 3810, false, false, false, ms) == 700);
     }
-    for (uint32_t ms = 81000; ms <= 150000; ms += 1000) {
-        (void)pico_soc_gauge_update(&s, 420, 3885, false, false, false, ms);
+    /* Recovered awake voltage 3835 mV (+50 comp = 3885 mV -> ~693‰); smoothly converges near 693, NOT PMU 420! */
+    for (uint32_t ms = 81000; ms <= 300000; ms += 1000) {
+        (void)pico_soc_gauge_update(&s, 420, 3835, false, false, false, ms);
     }
     assert(s.shown >= 690 && s.shown <= 700);
 
-    /* 7. Low voltage safety bypasses smoothing immediately even mid-discharge. */
-    assert(pico_soc_gauge_update(&s, 180, 3420, false, false, false, 151000) <= 100);
-    assert(pico_soc_gauge_update(&s, 80, 3380, false, false, true, 152000) <= 80);
+    /* 7. Low voltage safety bypasses smoothing and load compensation immediately even mid-discharge. */
+    assert(pico_soc_gauge_update(&s, 180, 3420, false, false, false, 301000) <= 100);
+    assert(pico_soc_gauge_update(&s, 80, 3380, false, false, true, 302000) <= 80);
 
     /* 8. Deep-sleep boot seed continuity (both discharge and time-bounded charging + v1/v2 compat). */
     battery_gauge_record_t rec = {
         .magic = BATTERY_GAUGE_MAGIC,
         .version = BATTERY_GAUGE_VERSION,
         .soc_permille = 640,
-        .mv = 3850,
+        .mv = 3800,
         .was_powered = 0,
         .chg_offset_mv = 200,
         .saved_utc = 1800000000ULL,
     };
-    /* Small OCV rebound while resting (+20‰) does not show phantom gain. */
-    assert(battery_gauge_compute_boot_seed(&rec, 3865, 500, false, false, false, 1800001800ULL) == 640);
-    /* Charged while powered off (+200‰ jump) adopts fresh boot_ocv immediately! */
-    assert(battery_gauge_compute_boot_seed(&rec, 4070, 910, false, false, false, 1800007200ULL) == 910);
-    /* Short sleep minor drop blends smoothly (640 -> 610 -> 630). */
-    uint16_t blended = battery_gauge_compute_boot_seed(&rec, 3835, 600, false, false, false, 1800001200ULL);
+    /* Small OCV rebound while resting (+20‰; awake 3815 + 50 = 3865 -> 660‰) does not show phantom gain. */
+    assert(battery_gauge_compute_boot_seed(&rec, 3815, 500, false, false, false, 1800001800ULL) == 640);
+    /* Charged while powered off (+270‰ jump; awake 4020 + 50 = 4070 -> 910‰) adopts fresh boot_ocv immediately! */
+    assert(battery_gauge_compute_boot_seed(&rec, 4020, 910, false, false, false, 1800007200ULL) == 910);
+    /* Short sleep minor drop blends smoothly (awake 3785 + 50 = 3835 -> 609‰; blends 640 -> ~630). */
+    uint16_t blended = battery_gauge_compute_boot_seed(&rec, 3785, 600, false, false, false, 1800001200ULL);
     assert(blended > 610 && blended < 640);
-    /* Low battery at boot bypasses saved record immediately! */
+    /* Low battery at boot bypasses saved record and load comp immediately! */
     assert(battery_gauge_compute_boot_seed(&rec, 3400, 90, false, false, true, 1800001200ULL) <= 90);
+    /* Stale off=50 (<60 min) in NVS is ignored cleanly and falls back to 180 mV default. */
+    pico_soc_filter_t off_check;
+    memset(&off_check, 0, sizeof(off_check));
+    pico_soc_gauge_set_chg_offset(&off_check, 50);
+    assert(pico_soc_gauge_get_chg_offset(&off_check) == 0);
 
     /* Charging boot after only 60s on fast charger (mv jumped to 4050 mV): physically capped! */
     battery_gauge_record_t chg_short = {
         .magic = BATTERY_GAUGE_MAGIC,
         .version = 1U, /* Verify v1 NVS backward compatibility too! */
         .soc_permille = 350,
-        .mv = 3735,
+        .mv = 3685,
         .was_powered = 0,
         .saved_utc = 1800000000ULL,
     };
     uint16_t short_seed = battery_gauge_compute_boot_seed(&chg_short, 4050, 350, true, false, false, 1800000060ULL);
     assert(short_seed >= 350 && short_seed <= 380);
 
-    /* Charging boot after 60 min deep sleep already on charger in CV (4190 mV, !full): climbs into 90s! */
+    /* Charging boot after 60 min deep sleep already on charger in CV (4100 mV, !full): climbs into 90s! */
     battery_gauge_record_t chg_long = {
         .magic = BATTERY_GAUGE_MAGIC,
         .version = BATTERY_GAUGE_VERSION,
@@ -186,8 +221,8 @@ int main(void) {
         .chg_offset_mv = 200,
         .saved_utc = 1800000000ULL,
     };
-    uint16_t long_seed = battery_gauge_compute_boot_seed(&chg_long, 4190, 350, true, false, false, 1800003600ULL);
-    assert(long_seed >= 920 && long_seed <= 990);
+    uint16_t long_seed = battery_gauge_compute_boot_seed(&chg_long, 4100, 350, true, false, false, 1800003600ULL);
+    assert(long_seed >= 900 && long_seed <= 990);
 
     puts("PASS: host battery gauge dynamically calibrates plug-in polarization, enforces physical CC/CV charge rates, handles light/deep sleep charging, rejects sag/rebase glitches, and preserves low-voltage safety");
     return 0;

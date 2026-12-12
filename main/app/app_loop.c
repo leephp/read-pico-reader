@@ -929,7 +929,9 @@ void app_loop_run(const app_loop_config_t* config) {
             {
                 read_pico_transfer_status_t net_st = {0};
                 read_pico_transfer_get_status(&net_st);
-                read_pico_pmu_set_load_hint(1U << 0, net_st.state != READ_PICO_TRANSFER_STOPPED);
+                read_pico_pmu_set_load_hint(
+                    1U << 0,
+                    net_st.state != READ_PICO_TRANSFER_STOPPED || net_st.wifi_enabled || pico_online_busy());
                 read_pico_pmu_set_load_hint(1U << 1, ble_pt_connected());
             }
             app_time_service_poll(!touch.touched &&

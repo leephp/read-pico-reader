@@ -13,8 +13,9 @@
 #define PICO_SOC_LOAD_BLE  (1U << 1)
 
 #define PICO_SOC_CHG_OFFSET_DEFAULT_MV 180U
-#define PICO_SOC_CHG_OFFSET_MIN_MV     50U
+#define PICO_SOC_CHG_OFFSET_MIN_MV     60U
 #define PICO_SOC_CHG_OFFSET_MAX_MV     360U
+#define PICO_SOC_ACTIVE_LOAD_COMP_MV   50U
 
 typedef struct {
     uint16_t samples[5], shown;
@@ -29,11 +30,13 @@ typedef struct {
     uint32_t cv_accum_ms;
     bool was_heavy;
     bool seeded;
-    /* Dynamic charging polarization calibration, sample dedup, and PMU sample scheduling. */
+    /* Dynamic charging polarization calibration, sample dedup, CV plateau, and PMU sample scheduling. */
     uint16_t last_mv_val;
     uint32_t last_mv_push_ms;
     uint16_t pre_charge_mv;
     uint16_t chg_offset_mv;
+    uint16_t chg_peak_mv;
+    uint32_t chg_peak_ms;
     uint32_t sample_due_ms;
     bool pre_charge_valid;
     bool chg_offset_cal;

@@ -357,12 +357,12 @@
       "reason": "2026-12-11 F1-1: Add cancellable chunked FAT32 free-cluster accounting with per-chunk FatFs mutex release and monotonic mount generation."
     },
     "components/read_pico_pmu/include/pico_soc_filter.h": {
-      "sha256": "bb07557300b5c010a679e22e97a157792556669e757c623c45dcc496926e0ae7",
-      "reason": "2026-12-12: Add dynamic plug-in polarization calibration, physical CC/CV rate helpers, sample dedup and active sample scheduling."
+      "sha256": "962dd366c5c6eda3b20be133bc0664f9491d3c4204dfa6c6299f1368fdd0e36a",
+      "reason": "2026-12-12: Add active-load discharge compensation constant, raise min polarization clamp to 60 mV, and track CV voltage plateau peak."
     },
     "components/read_pico_pmu/pico_soc_filter.c": {
-      "sha256": "1ad777d92026248f007f1a63fe77f58b1eeccc0369bae681b5f1d706c6501176",
-      "reason": "2026-12-12: Implement dynamic plug-in polarization calibration, physical CC/CV charging rate limits, sample deduplication and charging sleep-gap fusion."
+      "sha256": "47770b47388019750ee16dbc7c01ee0d66a89dedde7a5cd41981458d39cb1a25",
+      "reason": "2026-12-12: Add awake discharge load compensation, physical discharge rate limit, high-SOC calibration guard, and adaptive CV plateau detection."
     }
   },
   "source_archive": "s31-final-2026-11-21"

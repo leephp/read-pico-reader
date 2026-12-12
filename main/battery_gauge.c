@@ -71,8 +71,8 @@ uint16_t battery_gauge_compute_boot_seed(const battery_gauge_record_t *rec,
             if (chg_ocv > max_soc) chg_ocv = max_soc;
             if (raw_cand > max_soc) raw_cand = max_soc;
 
-            /* If already charging before sleep and now in CV plateau, account for CV taper time. */
-            if (rec->was_powered && boot_mv >= 4160U && dt >= 60ULL) {
+            /* If already charging before sleep and now in CV plateau (>=4100 mV), account for CV taper time. */
+            if (rec->was_powered && boot_mv >= 4100U && dt >= 60ULL) {
                 const uint16_t base = chg_ocv > rec->soc_permille ? chg_ocv : rec->soc_permille;
                 const uint64_t cc_used_ms = (uint64_t)(base - rec->soc_permille) * (uint64_t)cc_step_ms;
                 const uint64_t total_ms = dt * 1000ULL;
@@ -91,7 +91,8 @@ uint16_t battery_gauge_compute_boot_seed(const battery_gauge_record_t *rec,
         return seed;
     }
 
-    const uint16_t boot_ocv = pico_ocv_to_permille(boot_mv);
+    const uint16_t boot_ocv = pico_ocv_to_permille(
+        boot_mv > 3450U ? (uint16_t)(boot_mv + PICO_SOC_ACTIVE_LOAD_COMP_MV) : boot_mv);
     if (!has_rec) return boot_ocv;
 
     if (rec->was_powered) {
