@@ -722,9 +722,16 @@ static esp_err_t refresh_core(bool full) {
         // 与状态栏使用同一个有效充电位；状态枚举滞后不能冻结高段上升。
         // Use the same valid charging bit as the header; a lagging state enum must not freeze upper-SOC increases.
         bool charging=use_quick?(s_snap.qb_flags&4)!=0:(s_snap.flags&PMU_STATUS_CHARGING_ACTIVE)!=0;
+        uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000);
         s_snap.display_soc_permille=pico_soc_gauge_update(&s_soc_filter,raw,use_quick?s_snap.qb_mv:s_snap.battery_mv,
             charging||charge==PMU_CHARGE_FULL_INFERRED,charge==PMU_CHARGE_FULL_INFERRED,
-            s_snap.status_ok&&(s_snap.flags&(PMU_STATUS_BATTERY_LOW|PMU_STATUS_BATTERY_CRITICAL)),(uint32_t)(esp_timer_get_time()/1000));
+            s_snap.status_ok&&(s_snap.flags&(PMU_STATUS_BATTERY_LOW|PMU_STATUS_BATTERY_CRITICAL)),now_ms);
+        // 插拔稳定后主动请求一次 PMU 电压采样，避免等待 30 s 周期导致极化标定或拔线回落滞后。
+        // Trigger one fresh PMU ADC sample after cable plug/unplug settles instead of waiting 30 s.
+        if (!full && s_snap.status_ok && s_snap.power_state == PMU_PWR_RUNNING &&
+            pico_soc_gauge_take_sample_request(&s_soc_filter, now_ms)) {
+            (void)read_pico_pmu_cmd(PMU_CMD_BATTERY_SAMPLE, NULL, 0);
+        }
     }
     s_snap.last_err = ESP_OK;
     return ESP_OK;
@@ -749,6 +756,14 @@ void read_pico_pmu_seed_soc(uint16_t soc_permille, uint16_t mv, bool powered) {
                         (uint32_t)(esp_timer_get_time() / 1000));
     s_snap.display_soc_valid = true;
     s_snap.display_soc_permille = soc_permille;
+}
+
+void read_pico_pmu_set_chg_offset_mv(uint16_t offset_mv) {
+    pico_soc_gauge_set_chg_offset(&s_soc_filter, offset_mv);
+}
+
+uint16_t read_pico_pmu_get_chg_offset_mv(void) {
+    return pico_soc_gauge_get_chg_offset(&s_soc_filter);
 }
 
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico_pmu_config_t* config) {

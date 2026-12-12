@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 #define BATTERY_GAUGE_MAGIC 0x4B424154U
-#define BATTERY_GAUGE_VERSION 1U
+#define BATTERY_GAUGE_VERSION 2U
 
 typedef struct {
     uint32_t magic;
@@ -21,6 +21,8 @@ typedef struct {
     uint16_t mv;
     uint8_t was_powered;
     uint8_t reserved;
+    uint16_t chg_offset_mv;
+    uint16_t reserved2;
     uint64_t saved_utc;
 } battery_gauge_record_t;
 

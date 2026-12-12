@@ -173,6 +173,10 @@ void read_pico_pmu_set_load_hint(uint32_t mask, bool active);
 /// 开机从持久化/空载电压注入初始电量估算状态，同步更新当前快照显示值。
 /// Seed the host SOC estimator at boot and immediately reflect it in the active snapshot.
 void read_pico_pmu_seed_soc(uint16_t soc_permille, uint16_t mv, bool powered);
+/// 注入或读取主机侧学习的充电极化偏置（mV），供跨深睡持久化。
+/// Restore or read the host-calibrated charging polarization offset (mV) for deep-sleep persistence.
+void read_pico_pmu_set_chg_offset_mv(uint16_t offset_mv);
+uint16_t read_pico_pmu_get_chg_offset_mv(void);
 /// 锁屏消费过的短按序号，仅作提示；不能据此解锁。/ Locked short-input serial for hints only, never an unlock signal.
 uint32_t read_pico_pmu_lock_key_serial(void);
 

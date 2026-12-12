@@ -313,12 +313,12 @@
       "reason": "2026-11-21: Pico-only source promotion and removal of inactive S31 branches; archived at s31-final-2026-11-21."
     },
     "components/read_pico_pmu/include/read_pico_pmu.h": {
-      "sha256": "cb25c6f3da6da102a6aa4a9e831d24ce63ca22d5a2ba6b4bef8987e67e4ce78e",
-      "reason": "2026-12-11: Declare read_pico_pmu_set_load_hint and read_pico_pmu_seed_soc for host battery gauge accuracy."
+      "sha256": "ce94f6bd6ad611cf79c1a4afcd338922e4c841b80bf57393a6e656857457fff3",
+      "reason": "2026-12-12: Declare read_pico_pmu_set_chg_offset_mv and read_pico_pmu_get_chg_offset_mv for dynamic charging polarization persistence."
     },
     "components/read_pico_pmu/read_pico_pmu.c": {
-      "sha256": "25d48c7ae2efdd74ae99aefa515e0813ef076e0f35819c3ff8636806a63b3638",
-      "reason": "2026-12-11: Route refresh_core display SOC through pico_soc_gauge_update and implement load-hint / boot-seed helpers."
+      "sha256": "45ca8781e24ef4fca492b2335a626a8bd10956eedd4f34415926c5e017e0ed33",
+      "reason": "2026-12-12: Trigger post-plug/unplug PMU_CMD_BATTERY_SAMPLE and expose charging polarization offset helpers."
     },
     "components/sc7a20h/include/sc7a20h.h": {
       "sha256": "bc2ee75cac5747d1bebfc88f66b875ffcafb103ecd4daaa990e776e5b7e2aaf0",
@@ -357,12 +357,12 @@
       "reason": "2026-12-11 F1-1: Add cancellable chunked FAT32 free-cluster accounting with per-chunk FatFs mutex release and monotonic mount generation."
     },
     "components/read_pico_pmu/include/pico_soc_filter.h": {
-      "sha256": "995b31020443f107d43b2cc1f207405a4ba58b687b70b89ffefe168ee5a8e43b",
-      "reason": "2026-12-11: Extend host SOC estimator with OCV curve, load-sag suppression, charging voltage tracking and boot seed API."
+      "sha256": "bb07557300b5c010a679e22e97a157792556669e757c623c45dcc496926e0ae7",
+      "reason": "2026-12-12: Add dynamic plug-in polarization calibration, physical CC/CV rate helpers, sample dedup and active sample scheduling."
     },
     "components/read_pico_pmu/pico_soc_filter.c": {
-      "sha256": "a2464c3fe84fbffc30c35b0f63a16715e3fbaa495f4344c9f391ed7ecb1ed12d",
-      "reason": "2026-12-11: Implement load-aware OCV battery gauge, charging progress estimator and full-range smoothing while retaining legacy API."
+      "sha256": "1ad777d92026248f007f1a63fe77f58b1eeccc0369bae681b5f1d706c6501176",
+      "reason": "2026-12-12: Implement dynamic plug-in polarization calibration, physical CC/CV charging rate limits, sample deduplication and charging sleep-gap fusion."
     }
   },
   "source_archive": "s31-final-2026-11-21"
